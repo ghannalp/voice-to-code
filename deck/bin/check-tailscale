@@ -1,0 +1,15 @@
+#!/bin/bash
+# Check that Tailscale still works (e.g. after a SteamOS update) and log the result.
+# Exit 1 and log a warning if it is broken. Notifications are added in a later phase.
+LOG="${XDG_STATE_HOME:-$HOME/.local/state}/voice-to-code/check-tailscale.log"
+mkdir -p "$(dirname "$LOG")"
+if ! command -v tailscale >/dev/null; then
+    msg="tailscale binary missing (sysext not merged?)"
+elif ! tailscale status >/dev/null 2>&1; then
+    msg="tailscale not connected: $(tailscale status 2>&1 | head -1)"
+else
+    exit 0
+fi
+echo "$(date -Is) WARN $msg" >> "$LOG"
+echo "$msg" >&2
+exit 1

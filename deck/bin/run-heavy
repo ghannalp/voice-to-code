@@ -1,0 +1,14 @@
+#!/bin/bash
+# Run a heavy command (tests, builds, installs) only when no game is running,
+# at the lowest CPU and I/O priority so it never makes a game stutter.
+# Usage: run-heavy <command> [args...]
+set -euo pipefail
+[ $# -gt 0 ] || { echo "usage: run-heavy <command> [args...]" >&2; exit 2; }
+DIR="$(dirname "$(readlink -f "$0")")"
+waited=0
+while "$DIR/is-gaming"; do
+    [ $waited -eq 0 ] && echo "run-heavy: a game is running, waiting..." >&2
+    waited=1
+    sleep 30
+done
+exec nice -n 19 ionice -c 3 "$@"

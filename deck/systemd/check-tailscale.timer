@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Tailscale after boot and every 15 minutes (voice-to-code)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

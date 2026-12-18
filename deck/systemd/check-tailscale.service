@@ -1,0 +1,6 @@
+[Unit]
+Description=Check that Tailscale is up (voice-to-code)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/check-tailscale

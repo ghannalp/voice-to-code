@@ -8,7 +8,7 @@ Talk to Claude in Turkish through Bluetooth earbuds while your phone stays in yo
 - **Call-back:** when a job finishes or needs a decision, the home server calls your phone (SIP) and asks all
   pending questions in one call. Everything else arrives as a notification.
 
-> Status: planning done, implementation not started.
+> Status: home server base set up on a Steam Deck; brain service next.
 
 ## How it works
 
@@ -27,13 +27,27 @@ Earbuds ──tap──► iPhone Shortcut ──Tailscale──► home server 
 ## Roadmap
 
 - [ ] Network test (Tailscale on the home/campus network)
-- [ ] Home server base (distrobox, Claude Code, systemd user services, game-mode protection)
+- [x] Home server base (distrobox, Claude Code, systemd user services, game-mode protection)
 - [ ] Brain service (routing, job queue, branch + PR)
 - [ ] iPhone Shortcut (dictation → server → spoken answer, loop)
 - [ ] Spoken notifications
 - [ ] Two-way phone calls (SIP + local whisper/Piper)
 - [ ] Security review
 - [ ] Real-world testing
+
+## Steam Deck setup
+
+Files in [`deck/`](deck/):
+
+- `tailscale-sysext/` builds Tailscale as a systemd system extension from the official static build
+  (checksum-verified), so it survives SteamOS updates: `./build.sh <version>`, then on the Deck
+  `sudo bash out/install.sh` and `sudo tailscale up`.
+- `bin/is-gaming` tells whether a Steam game is running; `bin/run-heavy <cmd>` waits until no game is running,
+  then runs the command at the lowest CPU and I/O priority.
+- `bin/check-tailscale` + a user timer check Tailscale every 15 minutes and log problems.
+- `install-user.sh` installs the scripts and timer for the `deck` user (no sudo).
+- Claude Code runs inside an Ubuntu 24.04 distrobox; `loginctl enable-linger deck` keeps user services
+  running in Game Mode and before login.
 
 ## Security
 

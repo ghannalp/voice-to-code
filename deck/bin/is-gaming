@@ -1,0 +1,4 @@
+#!/bin/bash
+# Exit 0 if a Steam game is running (Game Mode or Desktop Mode), 1 otherwise.
+# Steam starts every game under "reaper SteamLaunch AppId=<id>".
+pgrep -f 'reaper SteamLaunch AppId=' >/dev/null
