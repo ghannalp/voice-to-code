@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Block commits that look like they contain secrets or personal files.
+set -euo pipefail
+
+fail=0
+
+# 1. Files that must never be committed.
+blocked=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\.env(\..*)?|CLAUDE\.md|KARARLAR\.md|handoff\.md|HANDOFF\.md|PROJE_RAPORU\.md)$|\.(pem|key)$' | grep -v '\.env\.example$' || true)
+if [ -n "$blocked" ]; then
+  echo "pre-commit: blocked files staged:" >&2
+  echo "$blocked" | sed 's/^/  /' >&2
+  fail=1
+fi
+
+# 2. Secret-looking strings in added lines.
+patterns=(
+  'sk-ant-[A-Za-z0-9_-]{20,}'                 # Anthropic API key
+  'gh[pousr]_[A-Za-z0-9]{30,}'                # GitHub token
+  'tskey-[A-Za-z0-9-]{20,}'                   # Tailscale auth key
+  'AKIA[0-9A-Z]{16}'                          # AWS access key
+  '-----BEGIN [A-Z ]*PRIVATE KEY-----'        # private keys
+  '(api[_-]?key|token|secret|password|passwd)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"'[:space:]]{12,}'
+  '\+90[[:space:]]?5[0-9]{2}[[:space:]]?[0-9]{3}[[:space:]]?[0-9]{2}[[:space:]]?[0-9]{2}'  # Turkish mobile number
+  '[A-Za-z0-9._%+-]+@gmail\.com'              # personal e-mail
+)
+added=$(git diff --cached -U0 --no-color | grep -E '^\+[^+]' || true)
+for p in "${patterns[@]}"; do
+  hits=$(printf '%s\n' "$added" | grep -Ein -- "$p" || true)
+  if [ -n "$hits" ]; then
+    echo "pre-commit: possible secret (pattern: $p):" >&2
+    printf '%s\n' "$hits" | cut -c1-120 | sed 's/^/  /' >&2
+    fail=1
+  fi
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-commit: commit blocked. Move secrets to .env, or bypass only if sure: git commit --no-verify" >&2
+  exit 1
+fi

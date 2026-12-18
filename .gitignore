@@ -1,0 +1,27 @@
+# Personal notes (kept out of the public repo)
+CLAUDE.md
+KARARLAR.md
+handoff.md
+HANDOFF.md
+PROJE_RAPORU.md
+docs/
+
+# Local Claude settings and skill links
+.claude/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+
+# Runtime data
+*.log
+__pycache__/
+.venv/
+node_modules/
+models/
+*.wav
+*.onnx
