@@ -64,6 +64,10 @@ Worker (separate process/service, one job at a time, polls every 5 s):
 4. If the clone has changes: `git add -A && git commit` (message from Claude's summary, English). Status `ready`,
    `summary` = a 1-2 sentence Turkish spoken summary (ask for it in `prompts/job.md`, JSON schema
    `{summary_tr, commit_message}`). No changes → `failed` with the reason.
+4b. **Auto-approve** (`BRAIN_AUTO_APPROVE`, default on, user decision 2026-12-19): a finished job goes straight to
+   `approved` unless the commit's added lines look like a secret (IPv4, email, API key/token, private key,
+   password literal) or the clone has no remote; then it stays `ready` and the spoken summary says why.
+   Voice: "onayla" approves the latest `ready` job, "son iş ne durumda" speaks the latest job (no Claude call).
 5. `approved` jobs: `git push -u origin <branch>`; if `gh` is available, `gh pr create --fill`; status `pushed`.
 6. Notifications (phone call / Pushover) come in Phases 4-5: leave a `notify(job)` hook that only logs.
 

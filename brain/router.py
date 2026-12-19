@@ -85,6 +85,9 @@ def handle_talk(text, conversation_id=None):
         return {"reply": talkflow.GO_ON_REPLY, "conversation_id": conversation_id, "kind": "go_on", "end": False}
     if quick == "usage":
         out = {"reply": usage.reply(), "conversation_id": conversation_id, "kind": "usage"}
+    elif quick in ("approve", "jobs"):
+        out = {"reply": _approve_latest() if quick == "approve" else _job_status(),
+               "conversation_id": conversation_id, "kind": quick}
     else:
         out = _handle(text, conversation_id)
     out["end"] = False
@@ -92,6 +95,41 @@ def handle_talk(text, conversation_id=None):
     if f and out["kind"] != "error" and not out["reply"].rstrip().endswith("?"):
         out["reply"] = out["reply"].rstrip() + " " + f
     return out
+
+
+_STATUS_TR = {"queued": "sırada bekliyor", "running": "şu an çalışıyor", "ready": "onayını bekliyor",
+              "approved": "GitHub'a gönderiliyor", "pushed": "bitti ve GitHub'a gönderildi",
+              "failed": "başarısız oldu"}
+
+
+def _job_status():
+    conn = db.connect()
+    try:
+        jobs = db.list_jobs(conn, limit=1)
+    finally:
+        conn.close()
+    if not jobs:
+        return "Henüz hiç kod işi yok."
+    j = jobs[0]
+    out = f"Son iş, {j['project']} projesinde, {_STATUS_TR.get(j['status'], j['status'])}."
+    if j["status"] in ("ready", "approved", "pushed") and j.get("summary"):
+        out += " " + j["summary"]
+    if j["status"] == "failed":
+        out += " Ayrıntısı bilgisayardaki kayıtta."
+    return out
+
+
+def _approve_latest():
+    conn = db.connect()
+    try:
+        ready = [j for j in db.list_jobs(conn) if j["status"] == "ready"]
+        if not ready:
+            return "Onay bekleyen bir iş yok."
+        j = ready[0]
+        db.approve_job(conn, j["id"])
+    finally:
+        conn.close()
+    return f"Tamam, {j['project']} projesindeki işi GitHub'a gönderiyorum."
 
 
 def _handle(text, conversation_id):

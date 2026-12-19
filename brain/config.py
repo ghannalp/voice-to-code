@@ -55,6 +55,11 @@ def router_effort():
     return os.environ.get("BRAIN_ROUTER_EFFORT", "low")
 
 
+def auto_approve():
+    """Push finished jobs (branch + PR) without asking, unless the diff looks like it holds a secret."""
+    return os.environ.get("BRAIN_AUTO_APPROVE", "1") not in ("", "0", "false", "no")
+
+
 def followup():
     """Spoken after each answer; empty string turns it off."""
     return os.environ.get("BRAIN_FOLLOWUP", "Başka bir şey var mı?")

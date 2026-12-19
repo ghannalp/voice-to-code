@@ -24,6 +24,22 @@ JOB_SCHEMA = (
 )
 
 
+# Things that must not reach a public repo without a human look (IPs, emails, keys, tokens).
+_SECRET_PATTERNS = [
+    ("IP adresi", re.compile(r"(?<![\d.])(?!127\.0\.0\.1|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
+    ("e-posta", re.compile(r"[\w.+-]+@(?!localhost\b|example\.|users\.noreply\.)[\w-]+\.[\w.]+")),
+    ("anahtar", re.compile(r"sk-ant-|ghp_|github_pat_|gho_|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30}|xox[bp]-|"
+                           r"-----BEGIN [A-Z ]*PRIVATE KEY")),
+    ("parola", re.compile(r"(?i)(password|passwd|secret|token)\s*[:=]\s*['\"][^'\"]{6,}")),
+]
+
+
+def secret_hits(diff):
+    """Names of secret-looking things in the added lines of a diff."""
+    added = "\n".join(l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
+    return [name for name, rx in _SECRET_PATTERNS if rx.search(added)]
+
+
 def notify(job):
     """Hook for phone call / Pushover (Phases 4-5). For now it only logs."""
     log.info("notify: job %s is %s", job["id"], job["status"])
@@ -82,6 +98,14 @@ def run_job(conn, job):
         raise RuntimeError("Claude made no changes")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", msg)
+    hits = secret_hits(git(dest, "show", "--format=", "HEAD").stdout)
+    has_remote = bool(git(dest, "remote", check=False).stdout.strip())
+    if config.auto_approve() and has_remote and not hits:
+        db.update_job(conn, jid, status="approved", summary=summary)
+        return
+    if hits:
+        summary += (f" Değişiklikte gizli bilgi olabilecek bir şey var ({', '.join(hits)}),"
+                    " bu yüzden göndermedim. Bakıp uygunsa 'onayla' de.")
     db.update_job(conn, jid, status="ready", summary=summary)
 
 

@@ -37,3 +37,15 @@ class UsageSpeechTests(helpers.unittest.TestCase):
     def test_unavailable(self):
         import usage
         self.assertEqual(usage.speak({}), usage.UNAVAILABLE)
+
+
+class JobPhraseTests(helpers.unittest.TestCase):
+    def test_approve(self):
+        for t in ["Onayla", "onaylıyorum", "Evet onayla", "son işi onayla", "Onay veriyorum"]:
+            self.assertEqual(talkflow.classify(t), "approve", t)
+        self.assertNotEqual(talkflow.classify("onayla ve README'yi de güncelle"), "approve")
+
+    def test_jobs(self):
+        for t in ["Son iş ne durumda?", "kod işi bitti mi", "işim hazır mı"]:
+            self.assertEqual(talkflow.classify(t), "jobs", t)
+        self.assertIsNone(talkflow.classify("kişisel web sitem nerede yayında"))

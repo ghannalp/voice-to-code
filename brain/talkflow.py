@@ -36,11 +36,22 @@ _USAGE_NOUNS = ("limit", "kota")
 _USAGE_ASKS = ("kaldı", "kalan", "ne kadar", "durum", "doldu", "dolu", "kullan", "yüzde", "nedir", "ne alemde")
 
 
+_APPROVE_WORDS = {"onayla", "onaylıyorum", "onayladım", "onaylı", "onay", "gönder", "gönderebilirsin", "evet",
+                  "tamam", "son", "işi", "iş", "bunu", "onu", "veriyorum", "ver"}
+_JOB_WORDS = {"iş", "işi", "işler", "işim", "işin", "kod"}
+_JOB_ASKS = ("durum", "ne oldu", "bitti mi", "nerede", "ne alemde", "hazır mı", "ne durumda")
+
+
 def classify(text):
-    """Returns "end", "yes", "usage" or None (None = a real request for Claude)."""
+    """Returns "end", "yes", "usage", "approve", "jobs" or None (None = a real request for Claude)."""
     t = normalize(text)
     if not t:
         return None
+    words = t.split()
+    if any(w.startswith("onay") for w in words) and all(w in _APPROVE_WORDS for w in words):
+        return "approve"
+    if len(words) <= 8 and any(w in _JOB_WORDS for w in words) and any(a in t for a in _JOB_ASKS):
+        return "jobs"
     if any(n in t for n in _USAGE_NOUNS) and any(a in t for a in _USAGE_ASKS) and len(t.split()) <= 8:
         return "usage"
     if t in _YES:

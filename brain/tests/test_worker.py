@@ -106,3 +106,36 @@ class WorkerTests(helpers.BrainCase):
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=10), 0)
         p.stderr.close()
+
+
+class AutoApproveTests(helpers.BrainCase):
+    def run_job(self, reply):
+        repo, remote = self.make_repo("demo")
+        os.environ["BRAIN_AUTO_APPROVE"] = "1"
+        self.set_reply(reply)
+        conn = db.connect()
+        jid = db.add_job(conn, "demo", "Add install docs")
+        worker.process_one(conn)
+        return conn, jid, remote
+
+    def test_auto_pushes(self):
+        conn, jid, remote = self.run_job(JOB_OK)
+        self.assertEqual(db.get_job(conn, jid)["status"], "approved")
+        worker.process_one(conn)
+        job = db.get_job(conn, jid)
+        self.assertEqual(job["status"], "pushed", job["error"])
+        self.assertIn(job["branch"], helpers.sh(remote, "git", "branch", "--list"))
+
+    def test_secret_holds(self):
+        reply = {"job": {"structured_output": {"summary_tr": "Eklendi.", "commit_message": "Add host"},
+                         "write": {"hosts.txt": "server 10.1.2.3\n"}}}
+        conn, jid, _ = self.run_job(reply)
+        job = db.get_job(conn, jid)
+        self.assertEqual(job["status"], "ready")
+        self.assertIn("IP adresi", job["summary"])
+
+    def test_secret_patterns(self):
+        self.assertEqual(worker.secret_hits("+a = 1\n+b = '127.0.0.1'\n+mail brain@localhost"), [])
+        self.assertEqual(worker.secret_hits("+key = 'sk-ant-abc'"), ["anahtar"])
+        self.assertEqual(worker.secret_hits("+x@mail.test"), ["e-posta"])
+        self.assertEqual(worker.secret_hits("-removed 10.0.0.1"), [])
