@@ -45,6 +45,7 @@ Files in [`deck/`](deck/):
 - `bin/is-gaming` tells whether a Steam game is running; `bin/run-heavy <cmd>` waits until no game is running,
   then runs the command at the lowest CPU and I/O priority.
 - `bin/check-tailscale` + a user timer check Tailscale every 15 minutes and log problems.
+- `setup-desktop-launcher.sh` adds a "Claude Code" icon to the desktop and taskbar (Desktop Mode) and a `~/claude` work folder.
 - `install-user.sh` installs the scripts and timer for the `deck` user (no sudo).
 - Claude Code runs inside an Ubuntu 24.04 distrobox; `loginctl enable-linger deck` keeps user services
   running in Game Mode and before login.
