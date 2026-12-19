@@ -32,11 +32,17 @@ def normalize(text):
     return " ".join(t.split())
 
 
+_USAGE_NOUNS = ("limit", "kota")
+_USAGE_ASKS = ("kaldı", "kalan", "ne kadar", "durum", "doldu", "dolu", "kullan", "yüzde", "nedir", "ne alemde")
+
+
 def classify(text):
-    """Returns "end", "yes" or None (None = a real request for Claude)."""
+    """Returns "end", "yes", "usage" or None (None = a real request for Claude)."""
     t = normalize(text)
     if not t:
         return None
+    if any(n in t for n in _USAGE_NOUNS) and any(a in t for a in _USAGE_ASKS) and len(t.split()) <= 8:
+        return "usage"
     if t in _YES:
         return "yes"
     words = t.split()

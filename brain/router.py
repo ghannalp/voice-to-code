@@ -7,6 +7,7 @@ import claude_cli
 import config
 import db
 import talkflow
+import usage
 
 log = logging.getLogger("brain.router")
 
@@ -82,7 +83,10 @@ def handle_talk(text, conversation_id=None):
         return {"reply": talkflow.END_REPLY, "conversation_id": conversation_id, "kind": "end", "end": True}
     if quick == "yes":
         return {"reply": talkflow.GO_ON_REPLY, "conversation_id": conversation_id, "kind": "go_on", "end": False}
-    out = _handle(text, conversation_id)
+    if quick == "usage":
+        out = {"reply": usage.reply(), "conversation_id": conversation_id, "kind": "usage"}
+    else:
+        out = _handle(text, conversation_id)
     out["end"] = False
     f = config.followup()
     if f and out["kind"] != "error" and not out["reply"].rstrip().endswith("?"):

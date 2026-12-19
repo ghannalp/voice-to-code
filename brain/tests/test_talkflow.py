@@ -16,3 +16,24 @@ class ClassifyTests(helpers.unittest.TestCase):
         for t in ["Tamam, şunu da ekle", "hayır onu değil diğerini yap", "bu kadar mı sürüyor",
                   "şu ağaç hangi tür", "yok bir şey daha var", "Merhaba nasılsın"]:
             self.assertIsNone(talkflow.classify(t), t)
+
+    def test_usage(self):
+        for t in ["Limitim ne kadar kaldı?", "Limit durumu", "kotam doldu mu", "Kalan limitlerim ne"]:
+            self.assertEqual(talkflow.classify(t), "usage", t)
+        for t in ["şu ağaç hangi tür", "projeye hız limiti ekle ve testleri çalıştır sonra bana rapor ver lütfen"]:
+            self.assertNotEqual(talkflow.classify(t), "usage", t)
+
+
+class UsageSpeechTests(helpers.unittest.TestCase):
+    def test_speak(self):
+        import datetime, usage
+        now = datetime.datetime.fromisoformat("2026-12-19T03:30:00+00:00")
+        data = {"five_hour": {"utilization": 7.0, "resets_at": "2026-12-19T05:00:00+00:00"},
+                "seven_day": {"utilization": 41.6, "resets_at": "2026-12-24T04:00:00+00:00"}}
+        self.assertEqual(usage.speak(data, now),
+                         "5 saatlik limit: yüzde 7 dolu, 1 saat 30 dakika sonra sıfırlanıyor. "
+                         "Haftalık limit: yüzde 42 dolu, Perşembe saat 07:00'de sıfırlanıyor.")
+
+    def test_unavailable(self):
+        import usage
+        self.assertEqual(usage.speak({}), usage.UNAVAILABLE)
