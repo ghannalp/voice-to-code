@@ -23,7 +23,8 @@ SuccessExitStatus=3 4
 RestartForceExitStatus=3 4
 # Stay out of the way of games and the desktop.
 Nice=19
-IOSchedulingClass=idle
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 MemoryMax=1G
 SystemCallArchitectures=native
 MemoryDenyWriteExecute=true
