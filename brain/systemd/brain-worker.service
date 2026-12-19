@@ -6,6 +6,7 @@ After=network-online.target
 Nice=10
 # systemd does not have ~/.local/bin on PATH
 Environment=BRAIN_CLAUDE=%h/.local/bin/claude
+Environment=BRAIN_RUN_HEAVY=%h/.local/bin/run-heavy
 ExecStart=/usr/bin/distrobox enter ubuntu -- python3 %h/Desktop/claude/projects/voice-to-code/brain/worker.py
 Restart=on-failure
 RestartSec=5
