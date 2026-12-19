@@ -1,0 +1,47 @@
+"""Fast, local handling of short spoken replies, so they need no Claude call.
+
+After each answer the phone asks "Başka bir şey var mı?". A short "hayır" / "tamam" / "teşekkürler" style reply
+ends the conversation; a bare "evet" just asks the user to go on.
+"""
+import re
+
+# Words that may appear in a closing phrase.
+_END_WORDS = {
+    "hayır", "hayir", "yok", "tamam", "tamamdır", "kapat", "kapatabilirsin", "bitti", "bitir", "yeter",
+    "yeterli", "görüşürüz", "teşekkürler", "teşekkür", "ederim", "sağ", "sağol", "saol", "ol", "sağolasın",
+    "şimdilik", "bu", "kadar", "gerek", "yok", "hoşça", "kal", "kalsın", "iyi", "günler", "geceler",
+    "akşamlar", "istemiyorum", "başka", "bir", "şey", "hiçbir", "ya", "değil", "o", "zaman", "çok", "peki",
+    "okey", "ok", "eyvallah", "eyw",
+}
+# A closing phrase must contain at least one of these (so "bu kadar mı" style fragments alone do not count).
+_END_ANCHORS = {
+    "hayır", "hayir", "yok", "tamam", "tamamdır", "kapat", "kapatabilirsin", "bitti", "bitir", "yeter",
+    "yeterli", "görüşürüz", "teşekkürler", "teşekkür", "sağol", "saol", "sağolasın", "kalsın", "kal",
+    "istemiyorum", "gerek", "kadar", "geceler", "günler", "akşamlar", "eyvallah", "eyw",
+}
+_YES = {"evet", "var", "evet var", "olur", "evet olur", "bir şey daha var", "bir şey daha"}
+
+END_REPLY = "Görüşürüz."
+GO_ON_REPLY = "Dinliyorum."
+MAX_WORDS = 6
+
+
+def normalize(text):
+    t = text.replace("İ", "i").replace("I", "ı").lower()
+    t = re.sub(r"[^\w\s]", " ", t)
+    return " ".join(t.split())
+
+
+def classify(text):
+    """Returns "end", "yes" or None (None = a real request for Claude)."""
+    t = normalize(text)
+    if not t:
+        return None
+    if t in _YES:
+        return "yes"
+    words = t.split()
+    if len(words) <= MAX_WORDS and all(w in _END_WORDS for w in words) and any(w in _END_ANCHORS for w in words):
+        return "end"
+    if t in ("sağ ol", "sag ol"):
+        return "end"
+    return None

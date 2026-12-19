@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(HERE))  # brain/
 
 ENV_KEYS = ["BRAIN_STATE", "BRAIN_WORK", "BRAIN_PROJECTS", "BRAIN_CLAUDE", "BRAIN_RUN_HEAVY",
             "BRAIN_TOKEN_FILE", "FAKE_CLAUDE_REPLY", "FAKE_CLAUDE_LOG", "BRAIN_ROUTER_TIMEOUT",
-            "BRAIN_JOB_TIMEOUT", "BRAIN_QUESTION_TIMEOUT"]
+            "BRAIN_JOB_TIMEOUT", "BRAIN_QUESTION_TIMEOUT", "BRAIN_FOLLOWUP", "BRAIN_ROUTER_MODEL"]
 
 
 def sh(cwd, *cmd):
@@ -28,7 +28,7 @@ class BrainCase(unittest.TestCase):
             BRAIN_STATE=p("state"), BRAIN_WORK=p("work"), BRAIN_PROJECTS=p("projects"),
             BRAIN_RUN_HEAVY="", BRAIN_TOKEN_FILE=p("token"),
             BRAIN_CLAUDE=f"{sys.executable} {os.path.join(HERE, 'fake_claude.py')}",
-            FAKE_CLAUDE_REPLY=p("reply.json"), FAKE_CLAUDE_LOG=p("calls.jsonl"))
+            FAKE_CLAUDE_REPLY=p("reply.json"), FAKE_CLAUDE_LOG=p("calls.jsonl"), BRAIN_FOLLOWUP="")
         os.makedirs(p("projects"))
         self.addCleanup(self._restore)
         self.set_reply({})

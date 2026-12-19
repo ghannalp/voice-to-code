@@ -6,6 +6,7 @@ import sys
 import claude_cli
 import config
 import db
+import talkflow
 
 log = logging.getLogger("brain.router")
 
@@ -51,8 +52,10 @@ def _neutral_dir():
 
 
 def _route(text, session_id):
-    args = ["-p", text, "--output-format", "json", "--model", "sonnet",
-            "--tools", "WebSearch,WebFetch",
+    args = ["-p", text, "--output-format", "json", "--model", config.router_model(),
+            "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch",
+            # skip MCP servers and skills: they only slow the start of every voice turn
+            "--strict-mcp-config", "--disable-slash-commands", "--effort", config.router_effort(),
             "--append-system-prompt", _system_prompt(),
             "--json-schema", json.dumps(SCHEMA)]
     if session_id:
@@ -73,7 +76,21 @@ def _ask_project(project_dir, text):
 
 
 def handle_talk(text, conversation_id=None):
-    """Returns a dict: reply, conversation_id, kind, optional job_id."""
+    """Returns a dict: reply, conversation_id, kind, end, optional job_id."""
+    quick = talkflow.classify(text)
+    if quick == "end":
+        return {"reply": talkflow.END_REPLY, "conversation_id": conversation_id, "kind": "end", "end": True}
+    if quick == "yes":
+        return {"reply": talkflow.GO_ON_REPLY, "conversation_id": conversation_id, "kind": "go_on", "end": False}
+    out = _handle(text, conversation_id)
+    out["end"] = False
+    f = config.followup()
+    if f and out["kind"] != "error" and not out["reply"].rstrip().endswith("?"):
+        out["reply"] = out["reply"].rstrip() + " " + f
+    return out
+
+
+def _handle(text, conversation_id):
     conn = db.connect()
     try:
         cid, session_id = db.get_conversation(conn, conversation_id)

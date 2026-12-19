@@ -47,6 +47,19 @@ def job_tools():
     return shlex.split(os.environ.get("BRAIN_JOB_TOOLS", DEFAULT_JOB_TOOLS))
 
 
+def router_model():
+    return os.environ.get("BRAIN_ROUTER_MODEL", "sonnet")
+
+
+def router_effort():
+    return os.environ.get("BRAIN_ROUTER_EFFORT", "low")
+
+
+def followup():
+    """Spoken after each answer; empty string turns it off."""
+    return os.environ.get("BRAIN_FOLLOWUP", "Başka bir şey var mı?")
+
+
 def router_timeout():
     return float(os.environ.get("BRAIN_ROUTER_TIMEOUT", "90"))
 

@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import threading
 import time
 
@@ -154,3 +155,22 @@ class ServerTests(helpers.BrainCase):
         self.assertEqual((st, job["status"]), (200, "approved"))
         self.assertEqual(self.req("POST", "/jobs/999/approve")[0], 404)
         conn.close()
+
+    def test_end_needs_no_claude(self):
+        st, out = self.req("POST", "/talk", {"text": "Hayır teşekkürler"})
+        self.assertEqual((st, out["end"], out["kind"]), (200, True, "end"))
+        self.assertEqual(self.calls(), [])
+
+    def test_followup_added(self):
+        os.environ["BRAIN_FOLLOWUP"] = "Başka bir şey var mı?"
+        self.set_reply(ROUTER_CHAT)
+        _, out = self.req("POST", "/talk", {"text": "şu ağaç hangi tür?"})
+        self.assertEqual(out["reply"], "Bu bir meşe ağacı. Başka bir şey var mı?")
+        self.assertFalse(out["end"])
+
+    def test_router_model_setting(self):
+        os.environ["BRAIN_ROUTER_MODEL"] = "haiku"
+        self.set_reply(ROUTER_CHAT)
+        self.req("POST", "/talk", {"text": "merhaba"})
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
