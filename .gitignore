@@ -28,3 +28,6 @@ models/
 
 # Build output
 deck/tailscale-sysext/out/
+
+# Voice listening samples (local only)
+ses-ornekleri/
