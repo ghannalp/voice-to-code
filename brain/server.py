@@ -39,11 +39,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _authed(self):
+    def _authed(self, body=None):
         h = self.headers.get("Authorization", "")
+        alt = self.headers.get("X-Brain-Token", "")
+        if not h and isinstance(body, dict) and isinstance(body.get("token"), str):
+            # iOS Shortcuts did not send our headers, so the phone puts the token in the JSON body
+            alt = body["token"]
+        if not h and alt:
+            h = "Bearer " + alt
         if not h.startswith("Bearer "):
+            why = f"bad scheme {h[:7]!r}" if h else (
+                f"no token (headers: {sorted(self.headers.keys())}, body keys: {sorted(body or {})})")
+            log.warning("auth failed: %s", why)
             return False
-        return secrets.compare_digest(h[7:].strip().encode(), self.server.token.encode())
+        ok = secrets.compare_digest(h[7:].strip().encode(), self.server.token.encode())
+        if not ok:
+            log.warning("auth failed: token mismatch (got %d chars)", len(h[7:].strip()))
+        return ok
 
     def _body(self):
         try:
@@ -83,9 +95,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if not self._authed():
-            return self._send(401, {"error": "unauthorized"})
         body, err = self._body()
+        if not self._authed(body):
+            return self._send(401, {"error": "unauthorized"})
         if err:
             return self._send(err[0], {"error": err[1]})
         if path == "/talk":

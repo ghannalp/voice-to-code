@@ -13,7 +13,7 @@ iPhone) into a short spoken answer, or into a background coding job.
 
 ## HTTP API (`brain/server.py`)
 `ThreadingHTTPServer`, bind address from `BRAIN_BIND` (default `127.0.0.1:8787`; on the Deck the Tailscale IP).
-All endpoints except `/health` need `Authorization: Bearer <token>`; compare with `secrets.compare_digest`.
+All endpoints except `/health` need `Authorization: Bearer <token>` (or `X-Brain-Token: <token>`, or for POST a `"token"` field in the JSON body: iOS Shortcuts did not send our headers); compare with `secrets.compare_digest`.
 Bad/missing token → 401. Body limit 64 KiB. JSON in/out, UTF-8.
 
 | Method | Path | Body | Response |

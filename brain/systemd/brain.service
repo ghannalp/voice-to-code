@@ -5,6 +5,8 @@ After=network-online.target
 [Service]
 # BRAIN_BIND=<tailscale-ip>:8787 lives in this file (kept out of the repo)
 EnvironmentFile=%h/.config/voice-to-code/brain.env
+# systemd does not have ~/.local/bin on PATH
+Environment=BRAIN_CLAUDE=%h/.local/bin/claude
 ExecStart=/usr/bin/distrobox enter ubuntu -- python3 %h/Desktop/claude/projects/voice-to-code/brain/server.py
 Restart=on-failure
 RestartSec=5
