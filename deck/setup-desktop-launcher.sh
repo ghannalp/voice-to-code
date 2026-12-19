@@ -1,7 +1,8 @@
 #!/bin/bash
 # Desktop Mode: add a "Claude Code" launcher (desktop icon + taskbar pin) and a ~/claude work folder.
+# ~/Desktop/claude is the Syncthing copy of the laptop's Desktop/claude (see sync/); ~/claude points to it.
 set -euo pipefail
-mkdir -p ~/claude ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+mkdir -p ~/Desktop/claude ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
 cat > ~/.local/bin/claude-deck <<'X'
 #!/bin/bash
 # Desktop Mode: add a "Claude Code" launcher (desktop icon + taskbar pin) and a ~/claude work folder.
@@ -23,7 +24,7 @@ Terminal=false
 Categories=Development;
 X
 install -m755 ~/.local/share/applications/claude-code.desktop ~/Desktop/claude-code.desktop
-ln -sfn ~/claude ~/Desktop/claude
+[ -L ~/claude ] || [ ! -e ~/claude ] && ln -sfn ~/Desktop/claude ~/claude
 export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 update-desktop-database ~/.local/share/applications 2>/dev/null || true
 qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '

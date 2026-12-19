@@ -50,6 +50,23 @@ Files in [`deck/`](deck/):
 - Claude Code runs inside an Ubuntu 24.04 distrobox; `loginctl enable-linger deck` keeps user services
   running in Game Mode and before login.
 
+## Laptop ↔ Deck file sync
+
+Files in [`sync/`](sync/) keep the laptop's `~/Desktop/claude` (all projects) and the Deck's
+`~/Desktop/claude` identical with [Syncthing](https://syncthing.net), both ways, automatically:
+
+- `install-syncthing.sh <binary>` installs a release binary you have verified (GPG signature + SHA-256)
+  as a systemd user service: GUI on localhost only, low CPU/I/O priority, 1 GB memory cap.
+- `configure-syncthing.sh <my-ip> <peer-name> <peer-id> <peer-ip> <folder>` makes Syncthing listen only on the
+  Tailscale address and turns off global/local discovery, relays, NAT traversal, usage and crash reports and
+  self-updates. Deleted or overwritten files are kept for 30 days in `.stversions`.
+- `stignore` lists rebuildable folders that are never synced (`node_modules`, `.next`, `.venv`, …) and each
+  repository's `.git/worktrees` (linked worktrees are per machine). Copy it to `<folder>/.stignore` on both sides.
+- On the Deck, `/home/cihan` is a symlink to `/home/deck`, so absolute links inside the projects still resolve.
+
+Git repositories are synced too. Background jobs on the Deck must work in their own clone or worktree
+outside the synced folder, so a branch switch on one machine never changes the other's working tree.
+
 ## Security
 
 - No secrets in this repository. Keys, accounts and phone details live in `.env` (git-ignored).

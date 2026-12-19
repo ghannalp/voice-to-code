@@ -1,0 +1,15 @@
+// Rebuildable or machine-specific: never synced (voice-to-code/sync/stignore).
+(?d)node_modules
+(?d).next
+(?d).open-next
+(?d).venv
+(?d)venv
+(?d)__pycache__
+(?d)*.pyc
+(?d).pytest_cache
+(?d).cache
+(?d).turbo
+(?d).claude/worktrees
+(?d).DS_Store
+// Linked worktrees are per machine; a "git worktree prune" on one side must not unregister the other's.
+**/.git/worktrees
