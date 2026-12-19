@@ -1,0 +1,12 @@
+[Unit]
+Description=Voice To Code brain (job worker)
+After=network-online.target
+
+[Service]
+Nice=10
+ExecStart=/usr/bin/distrobox enter ubuntu -- python3 %h/Desktop/claude/projects/voice-to-code/brain/worker.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

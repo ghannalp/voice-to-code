@@ -1,0 +1,85 @@
+# Brain service — design (Phase 2)
+
+The "brain" runs on the Steam Deck and turns one spoken sentence (already transcribed to Turkish text by the
+iPhone) into a short spoken answer, or into a background coding job.
+
+## Constraints
+- Python 3.12 standard library only (no pip): `http.server`, `sqlite3`, `subprocess`, `json`, `secrets`,
+  `unittest`. Runs inside the `ubuntu` distrobox on the Deck; must also run on the laptop for tests.
+- Claude is called through the Claude Code CLI (`claude -p`), never the API (no API key, Pro plan).
+  The command is configurable (`BRAIN_CLAUDE` env var, default `claude`) so tests use a fake script.
+- Nothing secret in the repo. The token lives in `~/.config/voice-to-code/brain-token` (0600), created on first run.
+- Answers are spoken aloud: short (1-4 sentences), Turkish, no Markdown, no lists, no code, no URLs.
+
+## HTTP API (`brain/server.py`)
+`ThreadingHTTPServer`, bind address from `BRAIN_BIND` (default `127.0.0.1:8787`; on the Deck the Tailscale IP).
+All endpoints except `/health` need `Authorization: Bearer <token>`; compare with `secrets.compare_digest`.
+Bad/missing token → 401. Body limit 64 KiB. JSON in/out, UTF-8.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/health` | – | `{"ok": true}` |
+| POST | `/talk` | `{"text": str, "conversation_id": str?}` | `{"reply": str, "conversation_id": str, "kind": str, "job_id": int?}` |
+| GET | `/jobs` | – | `{"jobs": [job...]}` (latest 20) |
+| GET | `/jobs/<id>` | – | job |
+| POST | `/jobs/<id>/approve` | – | marks a `ready` job `approved` (push + PR is done by the worker) |
+
+## Routing (`brain/router.py`)
+1. **Classify + answer in one call.** `claude -p <prompt> --output-format json --model sonnet
+   --tools WebSearch,WebFetch --json-schema <schema> [--resume <session>]`, cwd = an empty state dir.
+   System prompt (`--append-system-prompt`): `brain/prompts/router.md`. It contains the list of known projects
+   (folder names under `BRAIN_PROJECTS`, default `~/Desktop/claude/projects`) and the speaking rules.
+   Schema: `kind` ∈ {`chat`, `project_question`, `project_task`}, `reply` (spoken text), `project` (folder name or
+   null), `task` (clear English instructions for the coding job, or null).
+   Read `structured_output` from the CLI's JSON; on `is_error` or a missing field, answer
+   "Bir sorun oldu, tekrar dener misin?" and log the raw output.
+2. **project_question:** a second call in that project's folder, read-only:
+   `--tools Read,Grep,Glob,Bash --allowedTools "Bash(git log:*)" "Bash(git status:*)" "Bash(git diff:*)"`,
+   prompt `brain/prompts/project_question.md` + the user's question; plain text answer (`result`).
+   Its reply replaces the router's reply.
+3. **project_task:** insert a job (`queued`) and return the router's reply (e.g. "Tamam, başlıyorum…") plus `job_id`.
+4. **Conversation memory:** `conversation_id` → router `session_id` in SQLite; next turn passes `--resume`.
+   A conversation expires after 10 minutes without a turn (then a new one starts). Unknown/missing id → new id
+   (`secrets.token_urlsafe(8)`).
+- Timeouts: router 90 s, project question 180 s. Kill the subprocess on timeout and answer with a short apology.
+
+## Job queue (`brain/db.py`, `brain/worker.py`)
+SQLite at `BRAIN_STATE/brain.db` (default `~/.local/state/voice-to-code/`), WAL mode.
+Tables: `conversations(id, session_id, updated_at)`, `jobs(id, created_at, updated_at, project, task, status,
+branch, summary, log_path, error)`.
+Status flow: `queued → running → ready` (committed locally, waiting for the user's OK) `→ approved → pushed`;
+or `failed`. Never push without approval (public repos; the user approves every push).
+
+Worker (separate process/service, one job at a time, polls every 5 s):
+1. Wraps the whole job in `run-heavy` (waits while a game is running; lowest priority). Command from
+   `BRAIN_RUN_HEAVY` (default `run-heavy`; empty = no wrapper, for tests).
+2. Work happens **outside the synced folder**: `git clone <project path> BRAIN_WORK/<project>-<id>`
+   (default `~/brain-work/`), then `git remote set-url origin <the project's own origin URL>`, branch
+   `voice/<id>-<slug>`. The synced project folder is never modified (a branch switch there would also switch
+   the laptop).
+3. `claude -p <task + prompts/job.md> --output-format json --model sonnet --permission-mode acceptEdits
+   --allowedTools <BRAIN_JOB_TOOLS>` in the clone (default: `Read Edit Write Grep Glob "Bash(git status:*)"
+   "Bash(git diff:*)" "Bash(git log:*)" "Bash(npm test:*)" "Bash(npm run:*)" "Bash(python3 -m unittest:*)" "Bash(python3 -m pytest:*)"`;
+   commits and pushes are done by the worker, not by Claude). Timeout 45 min. Log stdout/stderr to `log_path`.
+4. If the clone has changes: `git add -A && git commit` (message from Claude's summary, English). Status `ready`,
+   `summary` = a 1-2 sentence Turkish spoken summary (ask for it in `prompts/job.md`, JSON schema
+   `{summary_tr, commit_message}`). No changes → `failed` with the reason.
+5. `approved` jobs: `git push -u origin <branch>`; if `gh` is available, `gh pr create --fill`; status `pushed`.
+6. Notifications (phone call / Pushover) come in Phases 4-5: leave a `notify(job)` hook that only logs.
+
+## Files
+```
+brain/
+  DESIGN.md  server.py  router.py  db.py  worker.py  claude_cli.py  config.py
+  prompts/router.md  prompts/project_question.md  prompts/job.md
+  systemd/brain.service  systemd/brain-worker.service   (run via `distrobox enter ubuntu -- python3 ...`)
+  tests/fake_claude.py  tests/test_*.py
+```
+`claude_cli.py` is the only module that runs `claude`: builds argv, runs with timeout, parses JSON.
+
+## Tests (`python3 -m unittest discover brain/tests`)
+`fake_claude.py` reads env `FAKE_CLAUDE_REPLY` (a JSON file) and echoes CLI-style JSON; it records its argv to a
+file so tests can assert flags (`--resume`, `--tools`, read-only tools for questions). Cover: auth (401/200),
+chat path, project_question path, project_task creates a job, conversation resume + 10-minute expiry,
+worker happy path on a temp git repo (clone, branch, commit, `ready`, original repo untouched), approve → push to
+a temp bare remote, timeout handling, bad JSON from claude.

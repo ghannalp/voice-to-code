@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""HTTP API of the brain service (see DESIGN.md)."""
+import json
+import logging
+import os
+import re
+import secrets
+import signal
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import config  # noqa: E402
+import db  # noqa: E402
+import router  # noqa: E402
+
+log = logging.getLogger("brain.server")
+MAX_BODY = 64 * 1024
+
+
+def short(s, n=200):
+    s = str(s)
+    return s if len(s) <= n else s[:n] + "..."
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "brain/1"
+
+    def log_message(self, fmt, *args):  # never log headers/body; path only
+        log.info("%s %s", self.address_string(), short(fmt % args))
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Bearer "):
+            return False
+        return secrets.compare_digest(h[7:].strip().encode(), self.server.token.encode())
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None, (400, "bad Content-Length")
+        if n > MAX_BODY:
+            return None, (413, "body too large")
+        raw = self.rfile.read(n) if n else b""
+        if not raw:
+            return {}, None
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return None, (400, "bad JSON")
+        if not isinstance(obj, dict):
+            return None, (400, "JSON object expected")
+        return obj, None
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/health":
+            return self._send(200, {"ok": True})
+        if not self._authed():
+            return self._send(401, {"error": "unauthorized"})
+        conn = db.connect()
+        try:
+            if path == "/jobs":
+                return self._send(200, {"jobs": db.list_jobs(conn)})
+            m = re.fullmatch(r"/jobs/(\d+)", path)
+            if m:
+                job = db.get_job(conn, int(m.group(1)))
+                return self._send(200, job) if job else self._send(404, {"error": "not found"})
+        finally:
+            conn.close()
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if not self._authed():
+            return self._send(401, {"error": "unauthorized"})
+        body, err = self._body()
+        if err:
+            return self._send(err[0], {"error": err[1]})
+        if path == "/talk":
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return self._send(400, {"error": "text required"})
+            cid = body.get("conversation_id")
+            log.info("talk: %s", short(text))
+            out = router.handle_talk(text.strip(), cid if isinstance(cid, str) else None)
+            return self._send(200, out)
+        m = re.fullmatch(r"/jobs/(\d+)/approve", path)
+        if m:
+            jid = int(m.group(1))
+            conn = db.connect()
+            try:
+                job = db.get_job(conn, jid)
+                if not job:
+                    return self._send(404, {"error": "not found"})
+                if not db.approve_job(conn, jid):
+                    return self._send(409, {"error": f"job is {job['status']}, not ready"})
+                return self._send(200, db.get_job(conn, jid))
+            finally:
+                conn.close()
+        self._send(404, {"error": "not found"})
+
+
+def make_server(bind=None):
+    host, port = bind or config.bind()
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    srv.token = config.get_token()
+    return srv
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    srv = make_server()
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
+    log.info("listening on %s:%s", *srv.server_address[:2])
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        log.info("stopped")
+
+
+if __name__ == "__main__":
+    main()

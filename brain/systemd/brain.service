@@ -1,0 +1,13 @@
+[Unit]
+Description=Voice To Code brain (HTTP API)
+After=network-online.target
+
+[Service]
+# BRAIN_BIND=<tailscale-ip>:8787 lives in this file (kept out of the repo)
+EnvironmentFile=%h/.config/voice-to-code/brain.env
+ExecStart=/usr/bin/distrobox enter ubuntu -- python3 %h/Desktop/claude/projects/voice-to-code/brain/server.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

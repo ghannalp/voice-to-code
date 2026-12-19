@@ -1,0 +1,117 @@
+"""Turns one transcribed sentence into a spoken reply (and maybe a queued coding job)."""
+import json
+import logging
+import sys
+
+import claude_cli
+import config
+import db
+
+log = logging.getLogger("brain.router")
+
+ERROR_REPLY = "Bir sorun oldu, tekrar dener misin?"
+TIMEOUT_REPLY = "Üzgünüm, bu biraz uzun sürdü, tekrar dener misin?"
+UNKNOWN_PROJECT_REPLY = "Hangi projeyi kastettiğini anlayamadım, adını tekrar söyler misin?"
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": ["chat", "project_question", "project_task"]},
+        "reply": {"type": "string"},
+        "project": {"type": ["string", "null"]},
+        "task": {"type": ["string", "null"]},
+    },
+    "required": ["kind", "reply", "project", "task"],
+}
+
+
+def list_projects():
+    root = config.projects_dir()
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def project_path(name):
+    """Return the project's directory, or None if the name is not a known project folder."""
+    if not name or name not in list_projects():
+        return None
+    return config.projects_dir() / name
+
+
+def _system_prompt():
+    projects = "\n".join(f"- {p}" for p in list_projects()) or "(none)"
+    return config.prompt("router.md").rstrip() + "\n\nKnown projects (folder names):\n" + projects + "\n"
+
+
+def _neutral_dir():
+    d = config.state_dir() / "empty"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _route(text, session_id):
+    args = ["-p", text, "--output-format", "json", "--model", "sonnet",
+            "--tools", "WebSearch,WebFetch",
+            "--append-system-prompt", _system_prompt(),
+            "--json-schema", json.dumps(SCHEMA)]
+    if session_id:
+        args += ["--resume", session_id]
+    return claude_cli.run(args, _neutral_dir(), config.router_timeout())
+
+
+def _ask_project(project_dir, text):
+    args = ["-p", config.prompt("project_question.md").rstrip() + "\n\nQuestion: " + text,
+            "--output-format", "json", "--model", "sonnet",
+            "--tools", "Read,Grep,Glob,Bash",
+            "--allowedTools", "Bash(git log:*)", "Bash(git status:*)", "Bash(git diff:*)"]
+    data = claude_cli.run(args, project_dir, config.question_timeout())
+    res = data.get("result")
+    if not isinstance(res, str) or not res.strip():
+        raise claude_cli.ClaudeError("empty project answer")
+    return res.strip()
+
+
+def handle_talk(text, conversation_id=None):
+    """Returns a dict: reply, conversation_id, kind, optional job_id."""
+    conn = db.connect()
+    try:
+        cid, session_id = db.get_conversation(conn, conversation_id)
+        out = {"reply": ERROR_REPLY, "conversation_id": cid, "kind": "error"}
+        try:
+            data = _route(text, session_id)
+            s = claude_cli.structured(data)
+            if not s or s.get("kind") not in ("chat", "project_question", "project_task") \
+                    or not isinstance(s.get("reply"), str):
+                raise claude_cli.ClaudeError(f"missing fields in router output: {str(data)[:300]!r}")
+            kind, reply = s["kind"], s["reply"].strip()
+            out.update(kind=kind, reply=reply)
+            if data.get("session_id"):
+                db.save_conversation(conn, cid, data["session_id"])
+            if kind == "project_question":
+                pdir = project_path(s.get("project"))
+                if pdir is None:
+                    out["reply"] = UNKNOWN_PROJECT_REPLY
+                else:
+                    try:
+                        out["reply"] = _ask_project(pdir, text)
+                    except claude_cli.ClaudeTimeout:
+                        out["reply"] = TIMEOUT_REPLY
+                    except claude_cli.ClaudeError as e:
+                        log.error("project question failed: %s", e)
+                        out["reply"] = ERROR_REPLY
+            elif kind == "project_task":
+                pdir = project_path(s.get("project"))
+                task = (s.get("task") or "").strip()
+                if pdir is None or not task:
+                    out["reply"] = UNKNOWN_PROJECT_REPLY
+                else:
+                    out["job_id"] = db.add_job(conn, pdir.name, task)
+        except claude_cli.ClaudeTimeout as e:
+            log.error("router timeout: %s", e)
+            out["reply"] = TIMEOUT_REPLY
+        except claude_cli.ClaudeError as e:
+            log.error("router failed: %s", e)
+        return out
+    finally:
+        conn.close()
