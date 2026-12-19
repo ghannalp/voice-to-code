@@ -18,7 +18,7 @@ Type=Application
 Name=Claude Code
 Comment=Claude Code in the ubuntu distrobox (~/claude)
 Exec=$HOME/.local/bin/claude-deck
-Icon=claude-code
+Icon=$HOME/.local/share/icons/hicolor/scalable/apps/claude-code.svg
 Terminal=false
 Categories=Development;
 X
