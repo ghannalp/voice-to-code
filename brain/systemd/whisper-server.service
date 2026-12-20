@@ -1,0 +1,12 @@
+[Unit]
+Description=Voice To Code speech-to-text (whisper.cpp server, Deck GPU)
+
+[Service]
+Nice=5
+# model and binary paths live outside the repo; see KARARLAR.md (whisper.cpp v1.9.6, Vulkan)
+ExecStart=/usr/bin/distrobox enter ubuntu -- bash -c 'exec %h/.local/share/voice-to-code/whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 -m "$(ls %h/.cache/huggingface/hub/models--ggerganov--whisper.cpp/snapshots/*/ggml-large-v3-turbo-q5_0.bin | head -1)" -l tr -ac 768 -bs 1 -t 4'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

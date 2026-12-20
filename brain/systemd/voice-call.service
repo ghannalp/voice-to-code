@@ -1,0 +1,16 @@
+[Unit]
+Description=Voice To Code phone calls (SIP voice loop)
+After=network-online.target whisper-server.service
+Wants=whisper-server.service
+
+[Service]
+# brain.env holds BRAIN_* settings (kept out of the repo); the SIP password is read from its own file
+EnvironmentFile=-%h/.config/voice-to-code/brain.env
+Environment=BRAIN_CLAUDE=%h/.local/bin/claude
+Environment=HF_HUB_OFFLINE=1
+ExecStart=/usr/bin/distrobox enter ubuntu -- %h/.local/share/voice-to-code/tts-venv/bin/python %h/Desktop/claude/projects/voice-to-code/brain/call.py serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

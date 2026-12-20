@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""Phone call voice loop (Phase 5, step 7): the Deck calls the user's Linphone (or answers the user's call),
+greets, then per turn: user speaks → end of utterance (energy VAD) → whisper.cpp server → brain (router, same path
+as POST /talk) → pronounce.for_speech → EMA Lightning → played into the call sentence by sentence.
+No barge-in yet: while the Deck speaks, incoming audio is ignored.
+
+Usage (inside the `ubuntu` distrobox, with the TTS venv's python):
+  call.py serve            keep SIP registered + models loaded; dial on request; answer calls from CALL_ALLOW
+  call.py dial [uri]       ask the running service to call (default CALL_TARGET)
+  call.py once [uri]       one call without the service (load, call, exit when it ends)
+
+Config (env, or KEY=VALUE lines in ~/.config/voice-to-code/call.env; account names stay out of the repo):
+CALL_USER (required), CALL_DOMAIN (sip.linphone.org), CALL_DISPLAY (Claude),
+CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (required, sip:user@domain),
+CALL_ALLOW (comma separated SIP users that may call in; default the target's user), CALL_STT_URL,
+CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2).
+The password is read from its file and never logged.
+"""
+import gc
+import logging
+import os
+import queue
+import signal
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import pronounce  # noqa: E402
+import voice  # noqa: E402
+
+log = logging.getLogger("brain.call")
+
+GREETING = "Merhaba, dinliyorum."
+FILLER = "Bir bakayım."
+IDLE_BYE = "Sesini duyamadım, kapatıyorum. Görüşürüz."
+ERROR_REPLY = "Bir sorun oldu, tekrar söyler misin?"
+
+
+_FILE_CONF = None
+
+
+def _file_conf():
+    """KEY=VALUE pairs from CALL_ENV_FILE (default ~/.config/voice-to-code/call.env), read once."""
+    global _FILE_CONF
+    if _FILE_CONF is None:
+        _FILE_CONF = {}
+        path = os.path.expanduser(os.environ.get("CALL_ENV_FILE", "~/.config/voice-to-code/call.env"))
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        _FILE_CONF[k.strip()] = v.strip().strip('"')
+        except FileNotFoundError:
+            pass
+    return _FILE_CONF
+
+
+def env(name, default=None):
+    """Environment first, then call.env; a missing setting with no default is an error."""
+    value = os.environ.get(name) or _file_conf().get(name) or default
+    if value is None:
+        raise SystemExit(f"{name} is not set (environment or ~/.config/voice-to-code/call.env)")
+    return value
+
+
+# ---------------------------------------------------------------- playback buffer (shared with the media thread)
+
+class Playback:
+    """Thread-safe queue of int16 audio that the SIP media port pulls 20 ms at a time."""
+
+    def __init__(self):
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self.last_audio = 0.0  # monotonic time the last real (non-padding) audio left the buffer
+        self.first_pull = None  # monotonic time the first real audio of the current turn left the buffer
+
+    def write(self, pcm):
+        with self._lock:
+            self._buf += pcm
+
+    def read(self, n):
+        with self._lock:
+            take = bytes(self._buf[:n])
+            del self._buf[:n]
+        if take:
+            now = time.monotonic()
+            self.last_audio = now
+            if self.first_pull is None:
+                self.first_pull = now
+        return take + b"\0" * (n - len(take))
+
+    def pending(self):
+        with self._lock:
+            return len(self._buf)
+
+    def busy(self, tail=0.3):
+        """True while audio is queued or played less than `tail` seconds ago (room echo, jitter)."""
+        return self.pending() > 0 or time.monotonic() - self.last_audio < tail
+
+    def clear(self):
+        with self._lock:
+            self._buf.clear()
+
+    def drain(self, timeout=60.0):
+        end = time.monotonic() + timeout
+        while self.pending() and time.monotonic() < end:
+            time.sleep(0.02)
+        time.sleep(0.25)  # the jitter buffer on the phone still holds a little
+
+
+# ---------------------------------------------------------------- one conversation (no SIP, testable)
+
+class Conversation(threading.Thread):
+    """Runs the turns of one call. `frames` is a queue of 20 ms int16 frames from the caller.
+
+    stt(pcm) -> text; brain(text, conversation_id) -> dict like router.handle_talk; tts(sentence) -> iterable of
+    int16 bytes chunks; hangup() asks the SIP side to end the call. All are injected so tests can fake them.
+    """
+
+    def __init__(self, frames, playback, stt, brain, tts, hangup, greeting=GREETING, idle_timeout=90.0,
+                 filler_after=2.5, detector=None):
+        super().__init__(daemon=True, name="conversation")
+        self.frames = frames
+        self.playback = playback
+        self.stt = stt
+        self.brain = brain
+        self.tts = tts
+        self.hangup = hangup
+        self.greeting = greeting
+        self.idle_timeout = idle_timeout
+        self.filler_after = filler_after
+        self.detector = detector or voice.EndpointDetector()
+        self.stopped = threading.Event()
+        self.conversation_id = None
+        self.turns = []  # per turn timings, for the report
+
+    def stop(self):
+        self.stopped.set()
+
+    def speak(self, text):
+        """Synthesize sentence by sentence and queue the audio; returns monotonic time of the first queued audio."""
+        first = None
+        for sentence in pronounce.for_speech(text):
+            for chunk in self.tts(sentence):
+                if self.stopped.is_set():
+                    return first
+                if chunk:
+                    self.playback.write(chunk)
+                    if first is None:
+                        first = time.monotonic()
+        return first
+
+    def run(self):
+        try:
+            self._run()
+        except Exception:
+            log.exception("conversation failed")
+            self.hangup()
+
+    def _run(self):
+        if self.greeting:
+            self.speak(self.greeting)
+        last_activity = time.monotonic()
+        while not self.stopped.is_set():
+            try:
+                frame = self.frames.get(timeout=0.1)
+            except queue.Empty:
+                frame = None
+            if self.playback.busy():
+                self.detector.reset()
+                last_activity = time.monotonic()
+                continue
+            if frame is None:
+                if time.monotonic() - last_activity > self.idle_timeout:
+                    log.info("no speech for %.0f s, hanging up", self.idle_timeout)
+                    self._say_and_hang_up(IDLE_BYE)
+                    return
+                continue
+            ev = self.detector.push(frame)
+            if ev == "start":
+                last_activity = time.monotonic()
+            elif ev == "end":
+                if self._turn(self.detector.take()):
+                    return
+                last_activity = time.monotonic()
+                self._flush_frames()
+
+    def _flush_frames(self):
+        """Drop audio that arrived while we were busy thinking (no barge-in yet)."""
+        try:
+            while True:
+                self.frames.get_nowait()
+        except queue.Empty:
+            pass
+
+    def _turn(self, pcm):
+        """One user utterance. Returns True when the call should end."""
+        t_end = time.monotonic()
+        t = {"speech_s": round(len(pcm) / 2 / voice.RATE, 2)}
+        try:
+            text = voice.fix_transcript(self.stt(pcm))
+        except Exception:
+            log.exception("stt failed")
+            self.speak(ERROR_REPLY)
+            return False
+        t["stt_ms"] = int((time.monotonic() - t_end) * 1000)
+        if voice.is_noise(text):
+            log.info("ignored (noise/empty): %r", text)
+            return False
+        log.info("heard: %s", text)
+        out = self._ask_brain(text)
+        t["brain_ms"] = int((time.monotonic() - t_end) * 1000) - t["stt_ms"]
+        reply = (out or {}).get("reply") or ERROR_REPLY
+        if out and out.get("conversation_id"):
+            self.conversation_id = out["conversation_id"]
+        log.info("reply (%s): %s", (out or {}).get("kind"), reply)
+        self.playback.first_pull = None
+        t_tts = time.monotonic()
+        first = self.speak(reply)
+        if first is not None:
+            t["tts_first_ms"] = int((first - t_tts) * 1000)
+            t["first_audio_ms"] = int((first - t_end) * 1000)
+        self.turns.append(t)
+        log.info("timing: %s", t)
+        if out and out.get("end"):
+            self.playback.drain()
+            self.hangup()
+            return True
+        return False
+
+    def _ask_brain(self, text):
+        """Calls the brain; says a short filler if it takes long, so the line is not silent."""
+        result = {}
+        done = threading.Event()
+
+        def work():
+            try:
+                result["out"] = self.brain(text, self.conversation_id)
+            except Exception:
+                log.exception("brain failed")
+            finally:
+                done.set()
+
+        threading.Thread(target=work, daemon=True, name="brain").start()
+        if self.filler_after and not done.wait(self.filler_after):
+            self.speak(FILLER)
+        while not done.wait(0.1):
+            if self.stopped.is_set():
+                return None
+        return result.get("out")
+
+    def _say_and_hang_up(self, text):
+        self.speak(text)
+        self.playback.drain()
+        self.hangup()
+
+
+# ---------------------------------------------------------------- models (loaded once per service)
+
+class Models:
+    def __init__(self):
+        import numpy as np
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        from ema_lightning import EMA
+        import router  # imported here so the brain's config is read from the service's environment
+
+        self.np = np
+        t = time.monotonic()
+        self.ema = EMA(device="cpu")
+        for _ in self.ema.stream("Hazırım.", sample_rate=voice.RATE):  # warm up
+            pass
+        log.info("EMA loaded in %.1f s", time.monotonic() - t)
+        self.router = router
+        self.stt_url = env("CALL_STT_URL", "http://127.0.0.1:8178/inference")
+        self.prompt = voice.stt_prompt(router.list_projects())
+
+    def tts(self, sentence):
+        np = self.np
+        for chunk in self.ema.stream(sentence, sample_rate=voice.RATE):
+            yield (np.clip(chunk, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+    def stt(self, pcm):
+        return voice.transcribe(pcm, self.stt_url, prompt=self.prompt)
+
+    def brain(self, text, conversation_id):
+        return self.router.handle_talk(text, conversation_id)
+
+
+# ---------------------------------------------------------------- SIP (pjsua2)
+
+def build_sip(models, on_idle=None):
+    import pjsua2 as pj
+
+    user = env("CALL_USER")
+    domain = env("CALL_DOMAIN", "sip.linphone.org")
+    target_user = env("CALL_TARGET").split(":", 1)[1].split("@")[0]
+    allow = {u.strip() for u in env("CALL_ALLOW", target_user).split(",") if u.strip()}
+    pass_file = os.path.expanduser(env("CALL_PASS_FILE", "~/.config/voice-to-code/sip-pass"))
+    with open(pass_file, encoding="utf-8") as f:
+        password = f.read().strip()
+
+    class Port(pj.AudioMediaPort):
+        """20 ms, 16 kHz mono bridge port: caller audio → frames queue; playback buffer → caller."""
+
+        def __init__(self, phone):
+            super().__init__()
+            self.phone = phone
+            self.nbytes = voice.FRAME_SAMPLES * 2
+
+        def onFrameRequested(self, frame):
+            phone = self.phone
+            data = phone.playback.read(self.nbytes) if phone is not None else b"\0" * self.nbytes
+            frame.type = pj.PJMEDIA_FRAME_TYPE_AUDIO
+            frame.buf = pj.ByteVector(data)
+            frame.size = len(data)
+
+        def onFrameReceived(self, frame):
+            phone = self.phone
+            conv = phone.conversation if phone is not None else None
+            if conv is not None and frame.type == pj.PJMEDIA_FRAME_TYPE_AUDIO:
+                conv.frames.put(bytes(frame.buf))
+
+    class Call(pj.Call):
+        def __init__(self, phone, acc, call_id=pj.PJSUA_INVALID_ID):
+            super().__init__(acc, call_id)
+            self.phone = phone
+            self.connected_at = None
+
+        def onCallState(self, prm):
+            ci = self.getInfo()
+            log.info("call state: %s (%s %s)", ci.stateText, ci.lastStatusCode, ci.lastReason)
+            if ci.state == pj.PJSIP_INV_STATE_CONFIRMED:
+                self.connected_at = time.monotonic()
+                self.phone.start_conversation()
+            elif ci.state == pj.PJSIP_INV_STATE_DISCONNECTED:
+                self.phone.call_ended(self)
+
+        def onCallMediaState(self, prm):
+            ci = self.getInfo()
+            for i, m in enumerate(ci.media):
+                if m.type == pj.PJMEDIA_TYPE_AUDIO and m.status == pj.PJSUA_CALL_MEDIA_ACTIVE:
+                    am = self.getAudioMedia(i)
+                    am.startTransmit(self.phone.port)
+                    self.phone.port.startTransmit(am)
+                    try:
+                        si = self.getStreamInfo(i)
+                        log.info("media: %s/%s (SRTP mandatory)", si.codecName, si.codecClockRate)
+                    except Exception:
+                        log.info("media active (stream info unavailable)")
+
+    class Account(pj.Account):
+        def __init__(self, phone):
+            super().__init__()
+            self.phone = phone
+
+        def onRegState(self, prm):
+            log.info("registration: %s %s", prm.code, prm.reason)
+
+        def onIncomingCall(self, prm):
+            call = Call(self.phone, self, prm.callId)
+            ci = call.getInfo()
+            who = ci.remoteUri.split("sip:", 1)[-1].split("@")[0]
+            op = pj.CallOpParam()
+            if who not in allow or self.phone.call is not None:
+                log.warning("rejecting incoming call from %s", ci.remoteUri)
+                op.statusCode = pj.PJSIP_SC_BUSY_HERE
+                self.phone.ended_calls.append(call)
+                call.hangup(op)
+                return
+            log.info("answering call from %s", ci.remoteUri)
+            self.phone.call = call
+            op.statusCode = pj.PJSIP_SC_OK
+            call.answer(op)
+
+    class Phone:
+        def __init__(self):
+            self.models = models
+            self.call = None
+            self.conversation = None
+            self.playback = Playback()
+            self.commands = queue.Queue()  # run on the pjsua main thread
+            self.calls_done = 0
+            self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
+
+            self.ep = pj.Endpoint()
+            self.ep.libCreate()
+            cfg = pj.EpConfig()
+            cfg.uaConfig.threadCnt = 0
+            cfg.uaConfig.mainThreadOnly = False
+            cfg.uaConfig.userAgent = "voice-to-code"
+            cfg.uaConfig.stunServer.append(env("CALL_STUN", "stun.linphone.org"))
+            cfg.logConfig.level = int(env("CALL_PJ_LOG", "2"))
+            cfg.logConfig.consoleLevel = cfg.logConfig.level
+            cfg.logConfig.msgLogging = 0
+            cfg.medConfig.clockRate = voice.RATE
+            cfg.medConfig.sndClockRate = voice.RATE
+            cfg.medConfig.channelCount = 1
+            cfg.medConfig.ecTailLen = 0  # no echo canceller on a null device
+            self.ep.libInit(cfg)
+            tcfg = pj.TransportConfig()
+            tcfg.port = 0
+            self.ep.transportCreate(pj.PJSIP_TRANSPORT_TCP, tcfg)
+            self.ep.libStart()
+            self.ep.audDevManager().setNullDev()
+            self._codecs()
+
+            fmt = pj.MediaFormatAudio()
+            fmt.type = pj.PJMEDIA_TYPE_AUDIO
+            fmt.id = pj.PJMEDIA_FORMAT_L16
+            fmt.clockRate = voice.RATE
+            fmt.channelCount = 1
+            fmt.bitsPerSample = 16
+            fmt.frameTimeUsec = voice.FRAME_MS * 1000
+            fmt.avgBps = fmt.maxBps = voice.RATE * 16
+            self.port = Port(self)
+            self.port.createPort("voice", fmt)
+
+            acfg = pj.AccountConfig()
+            acfg.idUri = f'"{env("CALL_DISPLAY", "Claude")}" <sip:{user}@{domain}>'
+            acfg.regConfig.registrarUri = f"sip:{domain};transport=tcp"
+            acfg.sipConfig.proxies.append(f"sip:{domain};transport=tcp;lr")
+            acfg.sipConfig.authCreds.append(pj.AuthCredInfo("digest", "*", user, 0, password))
+            acfg.mediaConfig.srtpUse = pj.PJMEDIA_SRTP_MANDATORY
+            acfg.mediaConfig.srtpSecureSignaling = 0
+            acfg.natConfig.iceEnabled = False
+            self.acc = Account(self)
+            self.acc.create(acfg)
+
+        def _codecs(self):
+            prio = {"opus": 254, "G722": 253, "PCMU": 120, "PCMA": 110}
+            for c in self.ep.codecEnum2():
+                name = c.codecId.split("/")[0]
+                self.ep.codecSetPriority(c.codecId, prio.get(name, 0))
+            try:
+                oc = self.ep.getCodecOpusConfig()
+                oc.sample_rate = voice.RATE
+                oc.channel_cnt = 1
+                self.ep.setCodecOpusConfig(oc)
+            except Exception:
+                log.warning("opus config failed", exc_info=True)
+            log.info("codecs: %s", [(c.codecId, c.priority) for c in self.ep.codecEnum2() if c.priority])
+
+        # -- called from the pjsua thread
+        def dial(self, uri):
+            if self.call is not None:
+                log.warning("already in a call")
+                return
+            log.info("dialing %s", uri)
+            self.call = Call(self, self.acc)
+            op = pj.CallOpParam(True)
+            self.call.makeCall(uri, op)
+
+        def hang_up_now(self):
+            if self.call is not None:
+                try:
+                    self.call.hangup(pj.CallOpParam())
+                except Exception:
+                    log.debug("hangup failed", exc_info=True)
+
+        def start_conversation(self):
+            if self.conversation is not None:
+                return
+            self.playback.clear()
+            self.conversation = Conversation(queue.Queue(maxsize=3000), self.playback, self.models.stt,
+                                             self.models.brain, self.models.tts,
+                                             hangup=lambda: self.commands.put(self.hang_up_now))
+            self.conversation.start()
+
+        def call_ended(self, call):
+            conv, self.conversation = self.conversation, None
+            if conv is not None:
+                conv.stop()
+                if conv.turns:
+                    log.info("call turns: %s", conv.turns)
+            self.playback.clear()
+            # keep the Python object alive: pjsua still uses it until this callback returns
+            self.ended_calls.append(call)
+            self.call = None
+            self.calls_done += 1
+            if on_idle:
+                on_idle(self)
+
+        def loop(self, until=None):
+            """Run the pjsua event loop on this thread until `until()` is true."""
+            while not (until and until()):
+                self.ep.libHandleEvents(20)
+                try:
+                    while True:
+                        self.commands.get_nowait()()
+                except queue.Empty:
+                    pass
+                if self.ended_calls and self.call is None:
+                    self.ended_calls.clear()  # safe here: no pjsua callback is running
+
+        def close(self):
+            """Tear down in pjsua's order: calls, then the bridge port, then the account, then the library.
+            Python must not free a pjsua2 object after libDestroy() (the port's destructor asserts then)."""
+            if self.conversation is not None:
+                self.conversation.stop()
+            self.hang_up_now()
+            self.ep.hangupAllCalls()
+            end = time.monotonic() + 3
+            while self.call is not None and time.monotonic() < end:
+                self.ep.libHandleEvents(20)
+            for _ in range(10):  # let the DISCONNECTED callback return before freeing the call
+                self.ep.libHandleEvents(20)
+            self.call = None
+            self.ended_calls.clear()
+            self.conversation = None
+            self.port.phone = None  # break reference cycles so the objects die now, not at exit
+            self.port = None
+            self.acc.phone = None
+            self.acc.shutdown()
+            self.acc = None
+            gc.collect()
+            for _ in range(10):  # unregistration
+                self.ep.libHandleEvents(20)
+            self.ep.libDestroy()
+            self.ep = None
+
+    return Phone()
+
+
+# ---------------------------------------------------------------- service + control socket
+
+def socket_path():
+    return env("CALL_SOCKET", os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-call.sock"))
+
+
+def listen_commands(phone, path):
+    """Unix socket: a line "dial [uri]" starts a call. Only this user can reach it (0600)."""
+    if os.path.exists(path):
+        os.unlink(path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    os.chmod(path, 0o600)
+    srv.listen(2)
+    target = env("CALL_TARGET")
+
+    def serve():
+        while True:
+            conn, _ = srv.accept()
+            with conn:
+                line = conn.recv(1024).decode("utf-8", "replace").strip()
+                parts = line.split()
+                if parts and parts[0] == "dial":
+                    uri = parts[1] if len(parts) > 1 else target
+                    phone.commands.put(lambda: phone.dial(uri))
+                    conn.sendall(b"ok\n")
+                else:
+                    conn.sendall(b"unknown command\n")
+
+    threading.Thread(target=serve, daemon=True, name="control").start()
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt  # systemd stop: leave the loop and close pjsua cleanly
+
+
+def main(argv):
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cmd = argv[1] if len(argv) > 1 else "serve"
+    target = argv[2] if len(argv) > 2 else env("CALL_TARGET")
+    if cmd == "dial":
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(socket_path())
+            s.sendall(f"dial {target}\n".encode())
+            print(s.recv(100).decode().strip())
+        return 0
+    models = Models()
+    phone = build_sip(models)
+    try:
+        if cmd == "once":
+            time.sleep(0)  # registration happens inside the event loop
+            phone.commands.put(lambda: phone.dial(target))
+            phone.loop(until=lambda: phone.calls_done > 0)
+        elif cmd == "serve":
+            listen_commands(phone, socket_path())
+            signal.signal(signal.SIGTERM, _interrupt)
+            phone.loop()
+        else:
+            print(__doc__)
+            return 2
+    except KeyboardInterrupt:
+        pass
+    finally:
+        phone.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

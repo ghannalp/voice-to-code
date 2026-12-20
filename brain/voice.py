@@ -1,0 +1,178 @@
+"""Audio helpers for the phone call (Phase 5) that need no SIP stack and no models, so they can be unit tested.
+
+- `EndpointDetector`: simple energy VAD on 16-bit mono frames; says when an utterance starts and ends.
+- `wav_bytes`, `float_to_pcm16`: small format helpers.
+- `fix_transcript`: correction list for words whisper often gets wrong in this project.
+- `stt_prompt`: the "initial prompt" that nudges whisper towards project words.
+- `transcribe`: one HTTP call to a running whisper.cpp server.
+"""
+import array
+import io
+import json
+import math
+import re
+import urllib.request
+import uuid
+import wave
+
+RATE = 16000
+FRAME_MS = 20
+FRAME_SAMPLES = RATE * FRAME_MS // 1000  # 320
+
+
+def rms(frame):
+    """RMS of a bytes object holding little-endian int16 samples."""
+    a = array.array("h")
+    a.frombytes(frame[: len(frame) // 2 * 2])
+    if not a:
+        return 0.0
+    return math.sqrt(sum(x * x for x in a) / len(a))
+
+
+class EndpointDetector:
+    """Energy based end-of-utterance detection with an adaptive noise floor.
+
+    Feed 20 ms frames with `push(frame)`; it returns None, "start" (speech began) or "end" (the utterance is over;
+    take it with `take()`). Speech is a frame louder than both `min_level` and `ratio` x the noise floor.
+    An utterance must hold `min_speech_ms` of speech; it ends after `silence_ms` of quiet, or at `max_ms`.
+    """
+
+    def __init__(self, min_level=300.0, ratio=3.0, start_frames=3, min_speech_ms=250, silence_ms=700,
+                 max_ms=30000, pre_roll_ms=300, frame_ms=FRAME_MS):
+        self.min_level = min_level
+        self.ratio = ratio
+        self.start_frames = start_frames
+        self.min_speech = max(1, min_speech_ms // frame_ms)
+        self.silence = max(1, silence_ms // frame_ms)
+        self.max_frames = max(1, max_ms // frame_ms)
+        self.pre_roll = max(0, pre_roll_ms // frame_ms)
+        self.noise = None
+        self.reset()
+
+    def reset(self):
+        self.frames = []
+        self.in_speech = False
+        self.loud_run = 0
+        self.speech_frames = 0
+        self.quiet_run = 0
+
+    def _is_loud(self, level):
+        floor = self.noise if self.noise is not None else 0.0
+        return level >= self.min_level and level >= self.ratio * floor
+
+    def push(self, frame):
+        level = rms(frame)
+        loud = self._is_loud(level)
+        if not self.in_speech:
+            # track the noise floor only outside speech; fall fast, rise slowly
+            if self.noise is None:
+                self.noise = level
+            elif level < self.noise:
+                self.noise = 0.7 * self.noise + 0.3 * level
+            else:
+                self.noise = 0.98 * self.noise + 0.02 * level
+            self.frames.append(frame)
+            if len(self.frames) > self.pre_roll + self.start_frames:
+                self.frames.pop(0)
+            self.loud_run = self.loud_run + 1 if loud else 0
+            if self.loud_run >= self.start_frames:
+                self.in_speech = True
+                self.speech_frames = self.loud_run
+                self.quiet_run = 0
+                return "start"
+            return None
+        self.frames.append(frame)
+        if loud:
+            self.speech_frames += 1
+            self.quiet_run = 0
+        else:
+            self.quiet_run += 1
+        if len(self.frames) >= self.max_frames:
+            return "end"
+        if self.quiet_run >= self.silence:
+            if self.speech_frames >= self.min_speech:
+                return "end"
+            self.reset()  # a click or a short noise, not an utterance
+        return None
+
+    def take(self):
+        """The utterance's audio (bytes, int16), without most of the trailing silence; resets the detector."""
+        keep = len(self.frames) - max(0, self.quiet_run - 10)  # leave 200 ms of the tail
+        audio = b"".join(self.frames[:keep])
+        self.reset()
+        return audio
+
+
+def float_to_pcm16(samples):
+    """Iterable of floats in [-1, 1] → bytes of little-endian int16."""
+    a = array.array("h", (int(max(-1.0, min(1.0, s)) * 32767) for s in samples))
+    return a.tobytes()
+
+
+def wav_bytes(pcm, rate=RATE):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+# Words whisper mishears in this project (user's real voice, 2026-12-20). Whole-word, case-insensitive.
+CORRECTIONS = {
+    "voyage to code": "Voice to code",
+    "voyage": "Voice",
+    "kitaptaki": "GitHub'daki",
+    "kitapta": "GitHub'da",
+    "cloud": "Claude",
+    "klot": "Claude",
+    "kapatabilişim": "kapatabilirsin",
+}
+
+PROMPT_WORDS = ["Claude", "Voice to code", "GitHub", "commit", "push", "PR", "Steam Deck", "proje", "limit",
+                "onayla", "sesli onay"]
+
+
+def stt_prompt(projects=()):
+    words = PROMPT_WORDS + [p for p in projects if p not in PROMPT_WORDS]
+    return ", ".join(words) + "."
+
+
+def fix_transcript(text):
+    out = text.strip()
+    for wrong in sorted(CORRECTIONS, key=len, reverse=True):
+        out = re.sub(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", CORRECTIONS[wrong], out, flags=re.IGNORECASE)
+    return out
+
+
+# whisper hallucinates these on silence or noise
+_HALLUCINATIONS = {"altyazı m.k.", "altyazı", "izlediğiniz için teşekkürler", "abone olmayı unutmayın",
+                   "teşekkürler", "[müzik]", "(müzik)", "müzik"}
+
+
+def is_noise(text):
+    t = re.sub(r"[^\w\s\[\]()]", "", text.strip().lower()).strip()
+    return not t or t in _HALLUCINATIONS or text.strip().lower() in _HALLUCINATIONS
+
+
+def transcribe(pcm, url="http://127.0.0.1:8178/inference", timeout=30, prompt=None):
+    """Send int16 16 kHz mono audio to whisper.cpp's server; returns the text (stripped)."""
+    boundary = uuid.uuid4().hex
+    parts = []
+
+    def field(name, value):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+
+    field("response_format", "json")
+    field("temperature", "0.0")
+    if prompt:
+        field("prompt", prompt)
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                 f"Content-Type: audio/wav\r\n\r\n".encode() + wav_bytes(pcm) + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(url, data=b"".join(parts), method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        obj = json.loads(r.read().decode("utf-8"))
+    return " ".join(str(obj.get("text", "")).split())
