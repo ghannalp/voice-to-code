@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL, updated_at REAL,
   project TEXT, task TEXT, status TEXT, branch TEXT, summary TEXT,
   log_path TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS pending(
+  conversation_id TEXT PRIMARY KEY, task TEXT, created_at REAL);
 """
 
 
@@ -86,3 +88,24 @@ def next_job(conn, status):
 def requeue_running(conn):
     with conn:
         conn.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status='running'", (time.time(),))
+
+
+# --- system tasks waiting for a spoken "evet" ---
+def set_pending(conn, cid, task, now=None):
+    now = now if now is not None else time.time()
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO pending(conversation_id, task, created_at) VALUES(?,?,?)",
+                     (cid, task, now))
+
+
+def pop_pending(conn, cid, now=None):
+    """Remove and return the conversation's pending system task, or None (also None if it expired)."""
+    if not cid:
+        return None
+    now = now if now is not None else time.time()
+    row = conn.execute("SELECT * FROM pending WHERE conversation_id=?", (cid,)).fetchone()
+    if not row:
+        return None
+    with conn:
+        conn.execute("DELETE FROM pending WHERE conversation_id=?", (cid,))
+    return row["task"] if now - row["created_at"] <= config.PENDING_TTL else None

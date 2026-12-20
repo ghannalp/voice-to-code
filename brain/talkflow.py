@@ -42,6 +42,23 @@ _JOB_WORDS = {"iş", "işi", "işler", "işim", "işin", "kod"}
 _JOB_ASKS = ("durum", "ne oldu", "bitti mi", "nerede", "ne alemde", "hazır mı", "ne durumda")
 
 
+_CONFIRM_YES = {"evet", "onayla", "onaylıyorum", "onaylı", "onay", "olur", "tamam", "yap", "yapabilirsin",
+                "başla", "başlayabilirsin", "devam", "et", "tabii", "tabi", "lütfen", "kesinlikle", "ediyorum"}
+_CONFIRM_NO = {"hayır", "hayir", "yapma", "vazgeç", "vazgeçtim", "iptal", "dur", "olmaz", "istemiyorum"}
+
+
+def confirm(text):
+    """Answer to "Onaylıyor musun?": True (yes), False (no) or None (something else)."""
+    words = normalize(text).split()
+    if not words or len(words) > 5:
+        return None
+    if any(w in _CONFIRM_NO for w in words):
+        return False
+    if all(w in _CONFIRM_YES for w in words):
+        return True
+    return None
+
+
 def classify(text):
     """Returns "end", "yes", "usage", "approve", "jobs" or None (None = a real request for Claude)."""
     t = normalize(text)

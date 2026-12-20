@@ -49,3 +49,11 @@ class JobPhraseTests(helpers.unittest.TestCase):
         for t in ["Son iş ne durumda?", "kod işi bitti mi", "işim hazır mı"]:
             self.assertEqual(talkflow.classify(t), "jobs", t)
         self.assertIsNone(talkflow.classify("kişisel web sitem nerede yayında"))
+
+    def test_confirm(self):
+        for t in ("Evet.", "evet onaylıyorum", "onayla", "tamam yap", "olur", "evet devam et"):
+            self.assertIs(talkflow.confirm(t), True, t)
+        for t in ("hayır", "yapma", "vazgeçtim", "iptal et", "hayır istemiyorum"):
+            self.assertIs(talkflow.confirm(t), False, t)
+        for t in ("", "şu ağaç hangi tür", "evet ama önce müziği kapat lütfen bir de"):
+            self.assertIsNone(talkflow.confirm(t), t)

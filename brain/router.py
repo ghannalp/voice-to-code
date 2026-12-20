@@ -14,11 +14,15 @@ log = logging.getLogger("brain.router")
 ERROR_REPLY = "Bir sorun oldu, tekrar dener misin?"
 TIMEOUT_REPLY = "Üzgünüm, bu biraz uzun sürdü, tekrar dener misin?"
 UNKNOWN_PROJECT_REPLY = "Hangi projeyi kastettiğini anlayamadım, adını tekrar söyler misin?"
+CONFIRM_QUESTION = "Onaylıyor musun?"
+SYSTEM_START_REPLY = "Tamam, başlıyorum. Bitince iş ne durumda diye sorabilirsin."
+SYSTEM_CANCEL_REPLY = "Tamam, yapmıyorum."
+KINDS = ("chat", "project_question", "project_task", "system_task")
 
 SCHEMA = {
     "type": "object",
     "properties": {
-        "kind": {"type": "string", "enum": ["chat", "project_question", "project_task"]},
+        "kind": {"type": "string", "enum": list(KINDS)},
         "reply": {"type": "string"},
         "project": {"type": ["string", "null"]},
         "task": {"type": ["string", "null"]},
@@ -76,8 +80,31 @@ def _ask_project(project_dir, text):
     return res.strip()
 
 
+def _answer_pending(text, conversation_id):
+    """If a system task waits for "evet" in this conversation, settle it. Returns a reply dict or None."""
+    conn = db.connect()
+    try:
+        task = db.pop_pending(conn, conversation_id)
+        if task is None:
+            return None
+        yes = talkflow.confirm(text)
+        if yes:
+            jid = db.add_job(conn, config.SYSTEM_PROJECT, task)
+            return {"reply": SYSTEM_START_REPLY, "conversation_id": conversation_id, "kind": "system_start",
+                    "job_id": jid}
+        if yes is False:
+            return {"reply": SYSTEM_CANCEL_REPLY, "conversation_id": conversation_id, "kind": "system_cancel"}
+        return None  # something else: the task is dropped and the sentence is handled as a new request
+    finally:
+        conn.close()
+
+
 def handle_talk(text, conversation_id=None):
     """Returns a dict: reply, conversation_id, kind, end, optional job_id."""
+    settled = _answer_pending(text, conversation_id)
+    if settled:
+        settled["end"] = False
+        return settled
     quick = talkflow.classify(text)
     if quick == "end":
         return {"reply": talkflow.END_REPLY, "conversation_id": conversation_id, "kind": "end", "end": True}
@@ -99,7 +126,7 @@ def handle_talk(text, conversation_id=None):
 
 _STATUS_TR = {"queued": "sırada bekliyor", "running": "şu an çalışıyor", "ready": "onayını bekliyor",
               "approved": "GitHub'a gönderiliyor", "pushed": "bitti ve GitHub'a gönderildi",
-              "failed": "başarısız oldu"}
+              "failed": "başarısız oldu", "done": "bitti"}
 
 
 def _job_status():
@@ -111,8 +138,9 @@ def _job_status():
     if not jobs:
         return "Henüz hiç kod işi yok."
     j = jobs[0]
-    out = f"Son iş, {j['project']} projesinde, {_STATUS_TR.get(j['status'], j['status'])}."
-    if j["status"] in ("ready", "approved", "pushed") and j.get("summary"):
+    where = "Steam Deck'te" if j["project"] == config.SYSTEM_PROJECT else f"{j['project']} projesinde"
+    out = f"Son iş, {where}, {_STATUS_TR.get(j['status'], j['status'])}."
+    if j["status"] in ("ready", "approved", "pushed", "done") and j.get("summary"):
         out += " " + j["summary"]
     if j["status"] == "failed":
         out += " Ayrıntısı bilgisayardaki kayıtta."
@@ -140,7 +168,7 @@ def _handle(text, conversation_id):
         try:
             data = _route(text, session_id)
             s = claude_cli.structured(data)
-            if not s or s.get("kind") not in ("chat", "project_question", "project_task") \
+            if not s or s.get("kind") not in KINDS \
                     or not isinstance(s.get("reply"), str):
                 raise claude_cli.ClaudeError(f"missing fields in router output: {str(data)[:300]!r}")
             kind, reply = s["kind"], s["reply"].strip()
@@ -166,6 +194,13 @@ def _handle(text, conversation_id):
                     out["reply"] = UNKNOWN_PROJECT_REPLY
                 else:
                     out["job_id"] = db.add_job(conn, pdir.name, task)
+            elif kind == "system_task":
+                task = (s.get("task") or "").strip()
+                if not task:
+                    out["reply"] = ERROR_REPLY
+                else:
+                    db.set_pending(conn, cid, task)
+                    out["reply"] = reply.rstrip() + " " + CONFIRM_QUESTION
         except claude_cli.ClaudeTimeout as e:
             log.error("router timeout: %s", e)
             out["reply"] = TIMEOUT_REPLY

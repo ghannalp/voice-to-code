@@ -82,6 +82,13 @@ def poll_interval():
 
 
 CONVERSATION_TTL = 600  # seconds
+PENDING_TTL = 180  # a system task waits this long for a spoken "evet"
+SYSTEM_PROJECT = "(sistem)"  # jobs.project value for system tasks (never a folder name: has parentheses)
+
+
+def system_dir():
+    """Where system tasks start (the Deck's home folder)."""
+    return Path(os.environ.get("BRAIN_SYSTEM_DIR", HOME))
 
 
 def token_file():

@@ -71,6 +71,14 @@ Worker (separate process/service, one job at a time, polls every 5 s):
 5. `approved` jobs: `git push -u origin <branch>`; if `gh` is available, `gh pr create --fill`; status `pushed`.
 6. Notifications (phone call / Pushover) come in Phases 4-5: leave a `notify(job)` hook that only logs.
 
+## System tasks (Deck outside the projects)
+The router's fourth kind, `system_task`, is for changes on the Deck itself (settings, files, programs). It is not run
+at once: the reply says what will be done and ends with "Onaylıyor musun?"; the task waits in `pending(conversation_id,
+task, created_at)` for 3 minutes. A short "evet / onayla / tamam" in the same conversation (`talkflow.confirm`, no
+Claude call) queues a job with `project = "(sistem)"`; "hayır / vazgeç" cancels; anything else drops it. The worker runs
+it in the home folder (`BRAIN_SYSTEM_DIR`) with `--permission-mode bypassPermissions` and `prompts/system_task.md`,
+no git; status `done` with a spoken summary. No host root: host `sudo` needs a password, by the user's choice.
+
 ## Files
 ```
 brain/

@@ -50,6 +50,24 @@ class WorkerTests(helpers.BrainCase):
         self.assertEqual(job["status"], "pushed", job["error"])
         self.assertIn(job["branch"], helpers.sh(remote, "git", "branch", "--list"))
 
+    def test_system_job(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        os.environ["BRAIN_SYSTEM_DIR"] = home
+        self.set_reply({"job": {"structured_output": {"summary_tr": "Klasörü temizledim."}}})
+        conn, jid = self.queue(project="(sistem)", task="Empty ~/Downloads.")
+        self.assertTrue(worker.process_one(conn))
+        job = db.get_job(conn, jid)
+        self.assertEqual((job["status"], job["summary"]), ("done", "Klasörü temizledim."), job["error"])
+        call = self.calls()[0]
+        self.assertEqual(call["cwd"], home)
+        self.assertIn("bypassPermissions", call["argv"])
+        self.assertNotIn("--allowedTools", call["argv"])
+        self.assertTrue(call["argv"][1].startswith("Empty ~/Downloads."))
+        work = os.environ["BRAIN_WORK"]
+        self.assertFalse(os.path.isdir(work) and os.listdir(work))  # no clone, no git
+        self.assertFalse(worker.process_one(conn))  # "done" is final: nothing to push
+
     def test_no_changes_fails(self):
         self.make_repo("demo")
         self.set_reply({"job": {"structured_output": {"summary_tr": "x", "commit_message": "y"}}})

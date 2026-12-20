@@ -146,6 +146,52 @@ class ServerTests(helpers.BrainCase):
         self.assertLess(time.time() - t, 4)
         self.assertIn("Üzgünüm", out["reply"])
 
+    def ask_system(self):
+        self.set_reply({"router": {"structured_output": {
+            "kind": "system_task", "reply": "İndirilenler klasörünü temizleyeceğim.", "project": None,
+            "task": "Empty ~/Downloads."}}})
+        _, out = self.req("POST", "/talk", {"text": "Deck'te indirilenleri temizle"})
+        self.assertEqual(out["reply"], "İndirilenler klasörünü temizleyeceğim. Onaylıyor musun?")
+        self.assertNotIn("job_id", out)
+        self.assertEqual(self.req("GET", "/jobs")[1]["jobs"], [])
+        return out["conversation_id"]
+
+    def test_system_task_needs_yes(self):
+        cid = self.ask_system()
+        n = len(self.calls())
+        _, out = self.req("POST", "/talk", {"text": "Evet, onaylıyorum.", "conversation_id": cid})
+        self.assertEqual(out["kind"], "system_start")
+        self.assertEqual(len(self.calls()), n)  # no Claude call for the "evet"
+        st, job = self.req("GET", f"/jobs/{out['job_id']}")
+        self.assertEqual((job["status"], job["project"], job["task"]), ("queued", "(sistem)", "Empty ~/Downloads."))
+        # a second "evet" does not start it again
+        _, again = self.req("POST", "/talk", {"text": "evet", "conversation_id": cid})
+        self.assertEqual(again["kind"], "go_on")
+        self.assertEqual(len(self.req("GET", "/jobs")[1]["jobs"]), 1)
+
+    def test_system_task_no_and_other(self):
+        cid = self.ask_system()
+        _, out = self.req("POST", "/talk", {"text": "hayır", "conversation_id": cid})
+        self.assertEqual((out["kind"], out["end"]), ("system_cancel", False))
+        self.assertEqual(self.req("GET", "/jobs")[1]["jobs"], [])
+        cid = self.ask_system()
+        self.set_reply(ROUTER_CHAT)
+        _, out = self.req("POST", "/talk", {"text": "şu ağaç hangi tür?", "conversation_id": cid})
+        self.assertEqual(out["kind"], "chat")
+        _, out = self.req("POST", "/talk", {"text": "evet", "conversation_id": cid})
+        self.assertEqual(out["kind"], "go_on")  # the dropped task is not started later
+        self.assertEqual(self.req("GET", "/jobs")[1]["jobs"], [])
+
+    def test_system_task_expires(self):
+        cid = self.ask_system()
+        conn = db.connect()
+        conn.execute("UPDATE pending SET created_at=?", (time.time() - 300,))
+        conn.commit()
+        conn.close()
+        _, out = self.req("POST", "/talk", {"text": "evet", "conversation_id": cid})
+        self.assertEqual(out["kind"], "go_on")
+        self.assertEqual(self.req("GET", "/jobs")[1]["jobs"], [])
+
     def test_approve(self):
         conn = db.connect()
         jid = db.add_job(conn, "demo", "t")

@@ -61,8 +61,29 @@ def clone_dir(job):
     return config.work_dir() / f"{job['project']}-{job['id']}"
 
 
+SYSTEM_SCHEMA = '{"type":"object","properties":{"summary_tr":{"type":"string"}},"required":["summary_tr"]}'
+
+
+def run_system_job(conn, job):
+    """A confirmed task on the Deck itself: runs in the home folder with every tool allowed, no git."""
+    jid = job["id"]
+    log_path = config.state_dir() / "logs" / f"job-{jid}.log"
+    log_path.parent.mkdir(exist_ok=True)
+    db.update_job(conn, jid, log_path=str(log_path))
+    args = ["-p", job["task"].rstrip() + "\n\n" + config.prompt("system_task.md"),
+            "--output-format", "json", "--model", "sonnet", "--permission-mode", "bypassPermissions",
+            "--json-schema", SYSTEM_SCHEMA]
+    data = claude_cli.run(args, config.system_dir(), config.job_timeout(), prefix=config.run_heavy(),
+                          log_path=log_path)
+    s = claude_cli.structured(data) or {}
+    summary = (s.get("summary_tr") or "").strip() or "İş bitti."
+    db.update_job(conn, jid, status="done", summary=summary)
+
+
 def run_job(conn, job):
     jid = job["id"]
+    if job["project"] == config.SYSTEM_PROJECT:
+        return run_system_job(conn, job)
     src = router.project_path(job["project"])
     if src is None:
         raise RuntimeError(f"unknown project {job['project']!r}")
