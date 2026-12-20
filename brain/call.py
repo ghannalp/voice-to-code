@@ -303,6 +303,29 @@ class Conversation(threading.Thread):
             elif self.barged and not self.detector.in_speech:
                 log.info("barge-in was only a noise")
                 self._end_barge()
+        self._last_words()
+
+    def _last_words(self):
+        """The user said "evet / onaylıyorum" and hung up before the pause that ends an utterance: still pass on
+        a yes or no, so the job they confirmed runs. Anything else said at hang-up is dropped."""
+        d = self.detector
+        if not d.in_speech or d.speech_frames < d.min_speech:
+            return
+        pcm = d.take()
+        try:
+            text = voice.fix_transcript(self.stt(pcm))
+        except Exception:
+            log.exception("stt failed (last words)")
+            return
+        if talkflow.confirm(text) is None:
+            log.info("said at hang-up, dropped: %r", text)
+            return
+        log.info("said at hang-up, passed on: %s", text)
+        try:
+            out = self.brain(text, self.conversation_id)
+            log.info("reply after hang-up (%s): %s", (out or {}).get("kind"), (out or {}).get("reply"))
+        except Exception:
+            log.exception("brain failed (last words)")
 
     def _barge_in(self, levels):
         self.speaker.cut()

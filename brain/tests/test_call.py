@@ -190,6 +190,31 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(asked, [])
         self.assertFalse(hung.is_set())
 
+    def _hang_up_mid_word(self, said):
+        conv, frames, line, asked, hung = self.make([{"reply": "Tamam.", "conversation_id": "c1", "kind": "chat"}],
+                                                    heard=(said,))
+        conv.start()
+        deadline = time.monotonic() + 5
+        while conv.greeting and not line.played and time.monotonic() < deadline:
+            time.sleep(0.01)
+        while conv.speaking() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        for f in silence(20, 50) + tone(5000, 30):  # speech, then the line drops before the closing pause
+            frames.put(f)
+        while not frames.empty() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        conv.stop()
+        conv.join(5)
+        return asked
+
+    def test_yes_said_as_the_user_hangs_up_is_passed_on(self):
+        # live call 2026-12-20: "onaylıyorum" + hang up, the job never ran
+        self.assertEqual(self._hang_up_mid_word("Onaylıyorum."), [("Onaylıyorum.", None)])
+
+    def test_other_words_at_hang_up_are_dropped(self):
+        self.assertEqual(self._hang_up_mid_word("Bir de şunu ekle"), [])
+
     def test_idle_timeout_says_bye_and_hangs_up(self):
         conv, frames, line, asked, hung = self.make([], idle_timeout=0.5)
         conv.start()
