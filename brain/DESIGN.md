@@ -107,7 +107,7 @@ Runs in the `ubuntu` distrobox with the TTS venv's Python (EMA Lightning + pjsua
 - Turn: energy VAD (`EndpointDetector`, 700 ms quiet ends an utterance) → whisper.cpp server
   (`whisper-server.service`, 127.0.0.1:8178, large-v3-turbo q5_0, `-ac 768`, project-word prompt) →
   `fix_transcript` → `router.handle_talk` (same path as POST /talk) → `pronounce.for_speech` → EMA stream →
-  `Playback`. "Bir bakayım." if the brain takes over 2.5 s. Incoming audio is ignored while speaking (no barge-in).
+  `Playback`. "Bir bakayım." if the brain takes over 2.5 s. While the Deck speaks a stricter detector (CALL_BARGE_*) listens; sustained speech cuts the reply (barge-in) and becomes the next turn; a short "dur/sus/tamam" after a cut just means "listen". Incoming levels while speaking are logged to tune echo.
   The call ends on the brain's `end` reply, or after 90 s without speech.
 - `call.py serve` (`voice-call.service`): stays registered, answers calls from `CALL_ALLOW` only, dials on
   `call.py dial` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600). `call.py once`: one outgoing call.

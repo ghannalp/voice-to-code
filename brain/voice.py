@@ -95,6 +95,14 @@ class EndpointDetector:
             self.reset()  # a click or a short noise, not an utterance
         return None
 
+    def adopt(self, other):
+        """Continue an utterance another detector has started (barge-in): take over its frames."""
+        self.reset()
+        self.frames = list(other.frames)
+        self.in_speech = True
+        self.speech_frames = max(other.speech_frames, other.loud_run)
+        other.reset()
+
     def take(self):
         """The utterance's audio (bytes, int16), without most of the trailing silence; resets the detector."""
         keep = len(self.frames) - max(0, self.quiet_run - 10)  # leave 200 ms of the tail

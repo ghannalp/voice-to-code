@@ -99,8 +99,9 @@ class PlaybackTests(unittest.TestCase):
 class FakeLine:
     """Pulls playback audio like the SIP media clock would, and records what was played."""
 
-    def __init__(self, playback):
+    def __init__(self, playback, realtime=False):
         self.playback = playback
+        self.realtime = realtime
         self.played = bytearray()
         self.stop = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
@@ -110,7 +111,7 @@ class FakeLine:
             chunk = self.playback.read(N * 2)
             if chunk.strip(b"\0"):
                 self.played += chunk.rstrip(b"\0")
-            time.sleep(0.001)
+            time.sleep(voice.FRAME_MS / 1000 if self.realtime else 0.001)
 
 
 class ConversationTests(unittest.TestCase):
@@ -135,12 +136,15 @@ class ConversationTests(unittest.TestCase):
             yield sentence.encode("utf-8") + b"|"
 
         conv = call.Conversation(frames, pb, stt, brain, tts, hangup=hung.set, filler_after=0, **kw)
+        self.line = line
         return conv, frames, line, asked, hung
 
     def speak_into(self, conv, frames):
-        # wait for the greeting to finish, then say one utterance
+        # wait for the greeting to start and finish, then say one utterance
         deadline = time.monotonic() + 5
-        while conv.playback.busy() and time.monotonic() < deadline:
+        while conv.greeting and not conv.turns and not self.line.played and time.monotonic() < deadline:
+            time.sleep(0.01)
+        while conv.speaking() and time.monotonic() < deadline:
             time.sleep(0.02)
         for f in silence(20, 50) + tone(5000, 30) + silence(45, 50):
             frames.put(f)
@@ -154,7 +158,7 @@ class ConversationTests(unittest.TestCase):
         conv.start()
         self.speak_into(conv, frames)
         deadline = time.monotonic() + 5
-        while len(asked) < 1 and time.monotonic() < deadline:
+        while len(conv.turns) < 1 and time.monotonic() < deadline:
             time.sleep(0.02)
         self.speak_into(conv, frames)
         self.assertTrue(hung.wait(10), "should hang up after the closing reply")
@@ -182,6 +186,103 @@ class ConversationTests(unittest.TestCase):
         conv.start()
         self.assertTrue(hung.wait(5))
         self.assertIn("kapatıyorum", bytes(line.played).decode("utf-8"))
+
+
+class BargeInTests(unittest.TestCase):
+    """The Deck talks for ~6 s (3 sentences of 2 s, played in real time); the caller speaks over it."""
+
+    LONG = "Birinci cümle. İkinci cümle. Üçüncü cümle."
+
+    def make(self, heard, replies, barge=True):
+        frames = queue.Queue()
+        pb = call.Playback()
+        line = FakeLine(pb, realtime=True)
+        self.addCleanup(line.stop.set)
+        heard, replies, asked = list(heard), list(replies), []
+
+        def stt(pcm):
+            return heard.pop(0) if heard else ""
+
+        def brain(text, cid):
+            asked.append(text)
+            return replies.pop(0) if replies else {"reply": "Tamam.", "conversation_id": "c1", "kind": "chat"}
+
+        def tts(sentence):
+            yield b"x" * (voice.RATE * 2 * 2)  # 2 s of "audio" per sentence
+
+        det = call.barge_detector() if barge else None
+        conv = call.Conversation(frames, pb, stt, brain, tts, hangup=lambda: None, greeting=None, filler_after=0,
+                                 barge=det)
+        self.addCleanup(conv.stop)
+        return conv, frames, line, asked
+
+    def say(self, frames, amp=5000, n=30):
+        for f in silence(10, 50) + tone(amp, n) + silence(45, 50):
+            frames.put(f)
+
+    def wait_for(self, cond, timeout=8):
+        end = time.monotonic() + timeout
+        while not cond() and time.monotonic() < end:
+            time.sleep(0.02)
+        return cond()
+
+    def test_speech_cuts_the_reply_and_becomes_the_next_turn(self):
+        conv, frames, line, asked = self.make(
+            heard=("Uzun anlat", "Peki hava nasıl"),
+            replies=[{"reply": self.LONG, "conversation_id": "c1", "kind": "chat"}])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))  # the long reply is playing
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(asked) == 2), asked)
+        self.assertEqual(asked, ["Uzun anlat", "Peki hava nasıl"])
+        self.assertTrue(conv.turns[1].get("barged"), conv.turns)
+        self.assertLess(len(line.played), 3 * voice.RATE * 2 * 2 * 0.8)  # most of the 6 s were never played
+        self.assertTrue(conv.echo)
+
+    def test_hush_stops_without_asking_the_brain(self):
+        conv, frames, line, asked = self.make(
+            heard=("Uzun anlat", "Dur"), replies=[{"reply": self.LONG, "conversation_id": "c1", "kind": "chat"}])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(conv.turns) == 2))
+        self.assertEqual(asked, ["Uzun anlat"])
+        self.assertTrue(conv.turns[1].get("barged"))
+
+    def test_quiet_echo_does_not_cut_in(self):
+        conv, frames, line, asked = self.make(
+            heard=("Uzun anlat",), replies=[{"reply": self.LONG, "conversation_id": "c1", "kind": "chat"}])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))
+        for f in tone(400, 100):  # echo-like: steady and below the barge-in level
+            frames.put(f)
+        self.assertTrue(self.wait_for(lambda: not conv.speaking(), timeout=10))
+        self.assertEqual(asked, ["Uzun anlat"])
+        self.assertEqual(len(conv.turns), 1)
+
+    def test_off_means_the_reply_plays_to_the_end(self):
+        conv, frames, line, asked = self.make(
+            heard=("Uzun anlat", "Peki"), replies=[{"reply": self.LONG, "conversation_id": "c1", "kind": "chat"}],
+            barge=False)
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: not conv.speaking(), timeout=10))
+        self.assertEqual(len(line.played), 3 * voice.RATE * 2 * 2)
+        self.assertEqual(asked, ["Uzun anlat"])
+
+
+class HushTests(unittest.TestCase):
+    def test_hush(self):
+        import talkflow
+        for t in ("Dur", "sus", "Tamam anladım", "bir dakika", "dur bekle", "Yeter!"):
+            self.assertTrue(talkflow.is_hush(t), t)
+        for t in ("hava nasıl", "dur ve projeyi anlat", "", "bir"):
+            self.assertFalse(talkflow.is_hush(t), t)
 
 
 if __name__ == "__main__":

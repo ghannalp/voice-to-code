@@ -2,7 +2,8 @@
 """Phone call voice loop (Phase 5, step 7): the Deck calls the user's Linphone (or answers the user's call),
 greets, then per turn: user speaks → end of utterance (energy VAD) → whisper.cpp server → brain (router, same path
 as POST /talk) → pronounce.for_speech → EMA Lightning → played into the call sentence by sentence.
-No barge-in yet: while the Deck speaks, incoming audio is ignored.
+Barge-in (step 8): while the Deck speaks, a stricter detector listens; sustained speech cuts the reply off and
+becomes the next turn. A short "dur / sus / tamam" then just means "listen" (no brain call).
 
 Usage (inside the `ubuntu` distrobox, with the TTS venv's python):
   call.py serve            keep SIP registered + models loaded; dial on request; answer calls from CALL_ALLOW
@@ -13,7 +14,9 @@ Config (env, or KEY=VALUE lines in ~/.config/voice-to-code/call.env; account nam
 CALL_USER (required), CALL_DOMAIN (sip.linphone.org), CALL_DISPLAY (Claude),
 CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (required, sip:user@domain),
 CALL_ALLOW (comma separated SIP users that may call in; default the target's user), CALL_STT_URL,
-CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2).
+CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2),
+CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (240),
+CALL_SILENCE_MS (end of utterance after this much quiet, 700).
 The password is read from its file and never logged.
 """
 import gc
@@ -29,6 +32,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pronounce  # noqa: E402
+import talkflow  # noqa: E402
 import voice  # noqa: E402
 
 log = logging.getLogger("brain.call")
@@ -113,6 +117,73 @@ class Playback:
         time.sleep(0.25)  # the jitter buffer on the phone still holds a little
 
 
+# ---------------------------------------------------------------- speaker (TTS in the background, can be cut off)
+
+class Speaker:
+    """Synthesizes text into the playback buffer on its own thread, so the call can keep listening meanwhile.
+    One synthesis at a time (the TTS model is not shared). `cut()` stops it and empties the buffer (barge-in)."""
+
+    def __init__(self, tts, playback):
+        self.tts = tts
+        self.playback = playback
+        self._lock = threading.Lock()
+        self._thread = None
+        self._cancel = threading.Event()
+
+    def say(self, text):
+        """Start speaking; returns (first_audio_event, info) where info["first"] is the monotonic time of the
+        first queued audio (None if nothing was queued)."""
+        self.wait()
+        cancel = threading.Event()
+        first = threading.Event()
+        info = {"first": None}
+
+        def work():
+            try:
+                for sentence in pronounce.for_speech(text):
+                    for chunk in self.tts(sentence):
+                        if cancel.is_set():
+                            return
+                        if not chunk:
+                            continue
+                        with self._lock:
+                            if cancel.is_set():
+                                return
+                            self.playback.write(chunk)
+                        if info["first"] is None:
+                            info["first"] = time.monotonic()
+                            first.set()
+            except Exception:
+                log.exception("tts failed")
+            finally:
+                first.set()
+
+        self._cancel = cancel
+        self._thread = threading.Thread(target=work, daemon=True, name="speaker")
+        self._thread.start()
+        return first, info
+
+    def active(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def wait(self, timeout=None):
+        t = self._thread
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout)
+
+    def cancel(self):
+        """Stop synthesizing (no waiting); audio already queued still plays."""
+        self._cancel.set()
+
+    def cut(self):
+        """Stop synthesizing and drop the queued audio now."""
+        with self._lock:
+            self._cancel.set()
+            self.playback.clear()
+        self.wait(2)
+        self.playback.clear()
+
+
 # ---------------------------------------------------------------- one conversation (no SIP, testable)
 
 class Conversation(threading.Thread):
@@ -120,40 +191,42 @@ class Conversation(threading.Thread):
 
     stt(pcm) -> text; brain(text, conversation_id) -> dict like router.handle_talk; tts(sentence) -> iterable of
     int16 bytes chunks; hangup() asks the SIP side to end the call. All are injected so tests can fake them.
+    `barge` is the (stricter) detector that listens while the Deck speaks; None turns barge-in off.
     """
 
     def __init__(self, frames, playback, stt, brain, tts, hangup, greeting=GREETING, idle_timeout=90.0,
-                 filler_after=2.5, detector=None):
+                 filler_after=2.5, detector=None, barge=None):
         super().__init__(daemon=True, name="conversation")
         self.frames = frames
         self.playback = playback
         self.stt = stt
         self.brain = brain
         self.tts = tts
+        self.speaker = Speaker(tts, playback)
         self.hangup = hangup
         self.greeting = greeting
         self.idle_timeout = idle_timeout
         self.filler_after = filler_after
         self.detector = detector or voice.EndpointDetector()
+        self.barge = barge
+        self.barged = False  # the current utterance cut the Deck off
         self.stopped = threading.Event()
         self.conversation_id = None
         self.turns = []  # per turn timings, for the report
+        self.echo = []  # incoming levels while the Deck spoke (one list per reply), to tune barge-in
 
     def stop(self):
         self.stopped.set()
+        self.speaker.cancel()
+
+    def speaking(self):
+        return self.speaker.active() or self.playback.busy()
 
     def speak(self, text):
-        """Synthesize sentence by sentence and queue the audio; returns monotonic time of the first queued audio."""
-        first = None
-        for sentence in pronounce.for_speech(text):
-            for chunk in self.tts(sentence):
-                if self.stopped.is_set():
-                    return first
-                if chunk:
-                    self.playback.write(chunk)
-                    if first is None:
-                        first = time.monotonic()
-        return first
+        """Speak and wait until it is synthesized (not played); returns monotonic time of the first queued audio."""
+        _, info = self.speaker.say(text)
+        self.speaker.wait()
+        return info["first"]
 
     def run(self):
         try:
@@ -166,14 +239,30 @@ class Conversation(threading.Thread):
         if self.greeting:
             self.speak(self.greeting)
         last_activity = time.monotonic()
+        was_speaking = False
+        levels = []
         while not self.stopped.is_set():
             try:
                 frame = self.frames.get(timeout=0.1)
             except queue.Empty:
                 frame = None
-            if self.playback.busy():
+            speaking = self.speaking() and not self.barged
+            if speaking != was_speaking:
+                if self.barge is not None:
+                    self.barge.reset()  # keeps its noise floor
+                if not speaking and levels:
+                    self._log_echo(levels)
+                    levels = []
+                was_speaking = speaking
+            if speaking:
                 self.detector.reset()
                 last_activity = time.monotonic()
+                if frame is not None and self.barge is not None:
+                    levels.append(voice.rms(frame))
+                    if self.barge.push(frame) == "start":
+                        self._barge_in(levels)
+                        levels = []
+                        was_speaking = False
                 continue
             if frame is None:
                 if time.monotonic() - last_activity > self.idle_timeout:
@@ -185,23 +274,51 @@ class Conversation(threading.Thread):
             if ev == "start":
                 last_activity = time.monotonic()
             elif ev == "end":
-                if self._turn(self.detector.take()):
+                barged = self.barged
+                pcm = self.detector.take()
+                self._end_barge()
+                if self._turn(pcm, barged=barged):
                     return
                 last_activity = time.monotonic()
-                self._flush_frames()
+            elif self.barged and not self.detector.in_speech:
+                log.info("barge-in was only a noise")
+                self._end_barge()
+
+    def _barge_in(self, levels):
+        self.speaker.cut()
+        self.barged = True
+        log.info("barge-in (noise floor %.0f, last levels %s)", self.barge.noise or 0,
+                 [int(x) for x in levels[-self.barge.start_frames:]])
+        self.detector.adopt(self.barge)  # the main detector goes on with the utterance, pre-roll included
+        if levels:
+            self._log_echo(levels[:-self.barge.start_frames])
+
+    def _end_barge(self):
+        self.barged = False
+        self.detector.reset()
+
+    def _log_echo(self, levels):
+        if not levels:
+            return
+        s = sorted(levels)
+        stat = {"frames": len(s), "p50": int(s[len(s) // 2]), "p90": int(s[int(len(s) * 0.9)]), "max": int(s[-1])}
+        self.echo.append(stat)
+        log.info("incoming while speaking: %s", stat)
 
     def _flush_frames(self):
-        """Drop audio that arrived while we were busy thinking (no barge-in yet)."""
+        """Drop audio that arrived while we were busy thinking."""
         try:
             while True:
                 self.frames.get_nowait()
         except queue.Empty:
             pass
 
-    def _turn(self, pcm):
+    def _turn(self, pcm, barged=False):
         """One user utterance. Returns True when the call should end."""
         t_end = time.monotonic()
         t = {"speech_s": round(len(pcm) / 2 / voice.RATE, 2)}
+        if barged:
+            t["barged"] = True
         try:
             text = voice.fix_transcript(self.stt(pcm))
         except Exception:
@@ -213,15 +330,25 @@ class Conversation(threading.Thread):
             log.info("ignored (noise/empty): %r", text)
             return False
         log.info("heard: %s", text)
+        if barged and talkflow.is_hush(text):
+            self.speak(talkflow.HUSH_REPLY)
+            self.turns.append(t)
+            return False
         out = self._ask_brain(text)
         t["brain_ms"] = int((time.monotonic() - t_end) * 1000) - t["stt_ms"]
         reply = (out or {}).get("reply") or ERROR_REPLY
         if out and out.get("conversation_id"):
             self.conversation_id = out["conversation_id"]
         log.info("reply (%s): %s", (out or {}).get("kind"), reply)
+        self._flush_frames()  # what was heard while thinking is stale; from here on we listen for barge-in
         self.playback.first_pull = None
         t_tts = time.monotonic()
-        first = self.speak(reply)
+        if out and out.get("end"):
+            first = self.speak(reply)
+        else:
+            first_ev, info = self.speaker.say(reply)  # keep listening while it plays (barge-in)
+            first_ev.wait(10)
+            first = info["first"]
         if first is not None:
             t["tts_first_ms"] = int((first - t_tts) * 1000)
             t["first_audio_ms"] = int((first - t_end) * 1000)
@@ -258,6 +385,21 @@ class Conversation(threading.Thread):
         self.speak(text)
         self.playback.drain()
         self.hangup()
+
+
+def barge_detector():
+    """The detector used while the Deck speaks, from CALL_BARGE*; None when barge-in is off."""
+    if env("CALL_BARGE", "1") in ("0", "no", "off", "false"):
+        return None
+    ms = int(env("CALL_BARGE_MS", "240"))
+    return voice.EndpointDetector(min_level=float(env("CALL_BARGE_LEVEL", "600")),
+                                  ratio=float(env("CALL_BARGE_RATIO", "4")),
+                                  start_frames=max(1, ms // voice.FRAME_MS),
+                                  silence_ms=int(env("CALL_SILENCE_MS", "700")))
+
+
+def main_detector():
+    return voice.EndpointDetector(silence_ms=int(env("CALL_SILENCE_MS", "700")))
 
 
 # ---------------------------------------------------------------- models (loaded once per service)
@@ -468,7 +610,8 @@ def build_sip(models, on_idle=None):
             self.playback.clear()
             self.conversation = Conversation(queue.Queue(maxsize=3000), self.playback, self.models.stt,
                                              self.models.brain, self.models.tts,
-                                             hangup=lambda: self.commands.put(self.hang_up_now))
+                                             hangup=lambda: self.commands.put(self.hang_up_now),
+                                             detector=main_detector(), barge=barge_detector())
             self.conversation.start()
 
         def call_ended(self, call):

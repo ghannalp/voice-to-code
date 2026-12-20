@@ -79,3 +79,19 @@ def classify(text):
     if t in ("sağ ol", "sag ol"):
         return "end"
     return None
+
+
+# After the user cut the Deck off mid-sentence: short "stop talking" phrases just mean "be quiet and listen".
+_HUSH_WORDS = {"dur", "sus", "yeter", "tamam", "tamamdır", "bekle", "bir", "dakika", "saniye", "anladım", "tamam",
+               "ok", "okey", "peki", "geç", "boşver", "boş", "ver", "kes", "hop", "lütfen", "bi"}
+_HUSH_ANCHORS = {"dur", "sus", "yeter", "bekle", "anladım", "tamam", "tamamdır", "geç", "boşver", "kes", "hop",
+                 "dakika", "saniye", "peki"}
+HUSH_REPLY = "Tamam, dinliyorum."
+
+
+def is_hush(text):
+    """True for a short "dur / sus / tamam anladım" style phrase said while the Deck was talking."""
+    words = normalize(text).split()
+    if not words or len(words) > 4:
+        return False
+    return all(w in _HUSH_WORDS for w in words) and any(w in _HUSH_ANCHORS for w in words)
