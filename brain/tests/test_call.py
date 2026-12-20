@@ -314,5 +314,41 @@ class AnnounceTests(unittest.TestCase):
         self.assertIn("Başka bir şey var mı?", bytes(line.played).decode("utf-8"))
 
 
+class HoldTests(unittest.TestCase):
+    """A sentence that trails off waits for the rest before the brain is asked."""
+    make = ConversationTests.make
+    speak_into = ConversationTests.speak_into
+
+    def wait_asked(self, asked, n):
+        deadline = time.monotonic() + 8
+        while len(asked) < n and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    def test_joins_the_rest(self):
+        reply = {"reply": "Tamam.", "conversation_id": "c1", "kind": "chat", "end": False}
+        conv, frames, line, asked, hung = self.make([reply], heard=("Proje durumu ve", "testler geçti mi?"),
+                                                    hold_s=3.0)
+        conv.start()
+        self.speak_into(conv, frames)
+        deadline = time.monotonic() + 5
+        while conv.held is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.speak_into(conv, frames)
+        self.wait_asked(asked, 1)
+        conv.stop()
+        conv.join(2)
+        self.assertEqual(asked, [("Proje durumu ve testler geçti mi?", None)])
+
+    def test_answers_after_waiting(self):
+        reply = {"reply": "Tamam.", "conversation_id": "c1", "kind": "chat", "end": False}
+        conv, frames, line, asked, hung = self.make([reply], heard=("Bana şey...",), hold_s=0.3)
+        conv.start()
+        self.speak_into(conv, frames)
+        self.wait_asked(asked, 1)
+        conv.stop()
+        conv.join(2)
+        self.assertEqual(asked, [("Bana şey...", None)])
+
+
 if __name__ == "__main__":
     unittest.main()

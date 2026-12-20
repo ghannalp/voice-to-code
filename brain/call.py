@@ -15,6 +15,7 @@ CALL_USER (required), CALL_DOMAIN (sip.linphone.org), CALL_DISPLAY (Claude),
 CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (required, sip:user@domain),
 CALL_ALLOW (comma separated SIP users that may call in; default the target's user), CALL_STT_URL,
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2),
+CALL_HOLD_MS (1500: wait for the rest of a sentence that trails off, 0 = off),
 CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (240),
 CALL_SILENCE_MS (end of utterance after this much quiet, 700).
 The password is read from its file and never logged.
@@ -196,7 +197,7 @@ class Conversation(threading.Thread):
     """
 
     def __init__(self, frames, playback, stt, brain, tts, hangup, greeting=GREETING, idle_timeout=90.0,
-                 filler_after=2.5, detector=None, barge=None):
+                 filler_after=2.5, detector=None, barge=None, hold_s=None):
         super().__init__(daemon=True, name="conversation")
         self.frames = frames
         self.playback = playback
@@ -216,6 +217,9 @@ class Conversation(threading.Thread):
         self.turns = []  # per turn timings, for the report
         self.echo = []  # incoming levels while the Deck spoke (one list per reply), to tune barge-in
         self.announcements = queue.Queue()  # things to tell the user mid-call (a job finished)
+        self.hold_s = float(env("CALL_HOLD_MS", "1500")) / 1000 if hold_s is None else hold_s
+        self.held = None  # a sentence that trailed off ("... ve"), waiting for the rest
+        self.held_at = 0.0
 
     def announce(self, text):
         """Say `text` at the next pause: not over the Deck's own speech, not while the user talks."""
@@ -273,6 +277,12 @@ class Conversation(threading.Thread):
                         levels = []
                         was_speaking = False
                 continue
+            if (self.held is not None and not self.detector.in_speech
+                    and time.monotonic() - self.held_at > self.hold_s):
+                if self._turn(None):  # nothing more came: answer what was said
+                    return
+                last_activity = time.monotonic()
+                continue
             if frame is None:
                 if time.monotonic() - last_activity > self.idle_timeout:
                     log.info("no speech for %.0f s, hanging up", self.idle_timeout)
@@ -325,24 +335,34 @@ class Conversation(threading.Thread):
     def _turn(self, pcm, barged=False):
         """One user utterance. Returns True when the call should end."""
         t_end = time.monotonic()
-        t = {"speech_s": round(len(pcm) / 2 / voice.RATE, 2)}
+        t = {"speech_s": round(len(pcm or b"") / 2 / voice.RATE, 2)}
         if barged:
             t["barged"] = True
-        try:
-            text = voice.fix_transcript(self.stt(pcm))
-        except Exception:
-            log.exception("stt failed")
-            self.speak(ERROR_REPLY)
-            return False
-        t["stt_ms"] = int((time.monotonic() - t_end) * 1000)
-        if voice.is_noise(text):
-            log.info("ignored (noise/empty): %r", text)
-            return False
-        log.info("heard: %s", text)
-        if barged and talkflow.is_hush(text):
-            self.speak(talkflow.HUSH_REPLY)
-            self.turns.append(t)
-            return False
+        if pcm is None:  # the held sentence, after waiting in vain for the rest
+            text, self.held = self.held, None
+            t = {"speech_s": 0, "held": True, "stt_ms": 0}
+        else:
+            try:
+                text = voice.fix_transcript(self.stt(pcm))
+            except Exception:
+                log.exception("stt failed")
+                self.speak(ERROR_REPLY)
+                return False
+            t["stt_ms"] = int((time.monotonic() - t_end) * 1000)
+            if voice.is_noise(text):
+                log.info("ignored (noise/empty): %r", text)
+                return False
+            log.info("heard: %s", text)
+            if barged and talkflow.is_hush(text) and self.held is None:
+                self.speak(talkflow.HUSH_REPLY)
+                self.turns.append(t)
+                return False
+            if self.held is not None:
+                text, self.held = f"{self.held} {text}", None
+            if self.hold_s and talkflow.is_unfinished(text):
+                log.info("sounds unfinished, waiting %.1f s for the rest", self.hold_s)
+                self.held, self.held_at = text, time.monotonic()
+                return False
         out = self._ask_brain(text)
         t["brain_ms"] = int((time.monotonic() - t_end) * 1000) - t["stt_ms"]
         reply = (out or {}).get("reply") or ERROR_REPLY

@@ -1,3 +1,4 @@
+import unittest
 import helpers
 import talkflow
 
@@ -57,3 +58,11 @@ class JobPhraseTests(helpers.unittest.TestCase):
             self.assertIs(talkflow.confirm(t), False, t)
         for t in ("", "şu ağaç hangi tür", "evet ama önce müziği kapat lütfen bir de"):
             self.assertIsNone(talkflow.confirm(t), t)
+
+
+class UnfinishedTests(unittest.TestCase):
+    def test_unfinished(self):
+        for t in ("Proje durumu ve", "bana bir", "şey...", "Bunu yap, ", "kırmızı ya da", "Yani", "çünkü."):
+            self.assertTrue(talkflow.is_unfinished(t), t)
+        for t in ("Proje ne durumda?", "Evet", "Ben de", "sonra", "", "Saat kaç"):
+            self.assertFalse(talkflow.is_unfinished(t), t)

@@ -95,3 +95,21 @@ def is_hush(text):
     if not words or len(words) > 4:
         return False
     return all(w in _HUSH_WORDS for w in words) and any(w in _HUSH_ANCHORS for w in words)
+
+
+# A sentence that trails off ("... ve", "yani", "şey...") is not finished: the call waits a little for the rest
+# before asking the brain (cheap stand-in for a semantic end-of-turn model).
+_UNFINISHED_LAST = {"ve", "veya", "yahut", "yani", "şey", "çünkü", "ama", "fakat", "ancak", "ile", "mesela",
+                    "örneğin", "hani", "diye", "bir", "ki", "eee", "ee", "ıı", "ııı", "hmm", "mmm"}
+
+
+def is_unfinished(text):
+    t = (text or "").strip()
+    if t.endswith(("...", "…", ",")):
+        return True
+    words = normalize(t).split()
+    if not words:
+        return False
+    if words[-2:] == ["ya", "da"]:
+        return True
+    return words[-1] in _UNFINISHED_LAST
