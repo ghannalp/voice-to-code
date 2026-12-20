@@ -566,6 +566,17 @@ def build_sip(models, on_idle=None):
 
         def onRegState(self, prm):
             log.info("registration: %s %s", prm.code, prm.reason)
+            phone = self.phone
+            if prm.code // 100 == 2:
+                phone.reg_failures = 0
+                return
+            phone.reg_failures += 1
+            # After a network change the TCP transport can die for good (503 "Unsupported transport"):
+            # quit while idle so systemd starts a fresh process with a new transport.
+            if phone.reg_failures >= 2 and phone.call is None:
+                log.error("registration keeps failing, exiting for a restart")
+                logging.shutdown()
+                os._exit(1)
 
         def onIncomingCall(self, prm):
             call = Call(self.phone, self, prm.callId)
@@ -591,6 +602,7 @@ def build_sip(models, on_idle=None):
             self.playback = Playback()
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
+            self.reg_failures = 0
             self.notices = Notices()  # job reports: one call, then wait for the user to call back
             self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
 
@@ -630,6 +642,7 @@ def build_sip(models, on_idle=None):
             acfg = pj.AccountConfig()
             acfg.idUri = f'"{env("CALL_DISPLAY", "Claude")}" <sip:{user}@{domain}>'
             acfg.regConfig.registrarUri = f"sip:{domain};transport=tcp"
+            acfg.regConfig.retryIntervalSec = 30  # retry soon after a failure, not after 5 minutes
             acfg.sipConfig.proxies.append(f"sip:{domain};transport=tcp;lr")
             acfg.sipConfig.authCreds.append(pj.AuthCredInfo("digest", "*", user, 0, password))
             acfg.mediaConfig.srtpUse = pj.PJMEDIA_SRTP_MANDATORY
