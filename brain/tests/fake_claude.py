@@ -32,4 +32,10 @@ out = {"type": "result", "subtype": "success", "is_error": bool(spec.get("is_err
 if "structured_output" in spec:
     out["structured_output"] = spec["structured_output"]
     out["result"] = json.dumps(spec["structured_output"])
+if "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json" \
+        and os.environ.get("FAKE_CLAUDE_STREAM") == "1":
+    print(json.dumps({"type": "system", "subtype": "init"}))
+    print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+        "five_hour": {"utilization": 0.25, "resetsAt": 1800000000}}}}))
+    print(json.dumps({"type": "assistant", "message": {"content": []}}))
 print(json.dumps(out))

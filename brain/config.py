@@ -112,6 +112,11 @@ def laptop_cmd():
             "-o", f"UserKnownHostsFile={cfg / 'laptop_known_hosts'}", target]
 
 
+def limit_hook():
+    """Helper that saves 5-hour / weekly usage for the Deck's desktop widget ("" turns it off)."""
+    return os.environ.get("BRAIN_LIMIT_HOOK", str(HOME / ".local/bin/claude-limit-statusline"))
+
+
 def system_dir():
     """Where system tasks start (the Deck's home folder)."""
     return Path(os.environ.get("BRAIN_SYSTEM_DIR", HOME))
