@@ -433,6 +433,7 @@ class Conversation(threading.Thread):
 
         threading.Thread(target=work, daemon=True, name="brain").start()
         if self.filler_after and not done.wait(self.filler_after):
+            log.info("filler after %.1f s", self.filler_after)
             self.speak(FILLERS[self.fillers_said % len(FILLERS)])
             self.fillers_said += 1
         while not done.wait(0.1):

@@ -77,6 +77,13 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(voice.fix_transcript("voyage to code ne durumda"), "Voice to code ne durumda")
         self.assertEqual(voice.fix_transcript("kitaplık"), "kitaplık")  # whole words only
 
+    def test_whisper_loops_are_cut_but_doubled_words_stay(self):
+        looped = ("Hayır, voice-to-code proje dosyasının içerisindeki handoff.md dosyasının içerisindeki handoff.md "
+                  "dosyasının içerisindeki handoff.md dosyası.")
+        self.assertEqual(voice.fix_transcript(looped), "Hayır, voice-to-code proje dosyasının içerisindeki handoff.md dosyası.")
+        for text in ("çok çok güzel oldu", "yavaş yavaş anlat", "Bir şey sorayım"):
+            self.assertEqual(voice.fix_transcript(text), text)
+
     def test_short_commands_snap_to_known_words(self):
         self.assertEqual(voice.fix_transcript("Duz."), "Dur.")
         self.assertEqual(voice.fix_transcript("Evat"), "Evet.")

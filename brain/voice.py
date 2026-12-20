@@ -145,7 +145,7 @@ CORRECTIONS = {
 }
 
 PROMPT_WORDS = ["Claude", "Voice to code", "GitHub", "commit", "push", "PR", "Steam Deck", "proje", "limit",
-                "onayla", "sesli onay"]
+                "onayla", "sesli onay", "handoff.md", "CLAUDE.md"]
 
 
 def stt_prompt(projects=()):
@@ -153,8 +153,25 @@ def stt_prompt(projects=()):
     return ", ".join(words) + "."
 
 
+def drop_repeats(text, max_words=8):
+    """Whisper can loop on a phrase ("içerisindeki X dosyasının içerisindeki X dosyasının ..."): keep it once.
+    Phrases of two words or more only: Turkish doubles single words on purpose ("çok çok", "yavaş yavaş")."""
+    words = text.split()
+    n = 2
+    while n <= max_words:
+        i, changed = 0, False
+        while i + 2 * n <= len(words):
+            if [_lower(w) for w in words[i:i + n]] == [_lower(w) for w in words[i + n:i + 2 * n]]:
+                del words[i + n:i + 2 * n]
+                changed = True
+            else:
+                i += 1
+        n = n if changed else n + 1
+    return " ".join(words)
+
+
 def fix_transcript(text):
-    out = text.strip()
+    out = drop_repeats(text.strip())
     for wrong in sorted(CORRECTIONS, key=len, reverse=True):
         out = re.sub(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", CORRECTIONS[wrong], out, flags=re.IGNORECASE)
     return snap_short(out)
