@@ -13,7 +13,8 @@ ENV_KEYS = ["BRAIN_STATE", "BRAIN_WORK", "BRAIN_PROJECTS", "BRAIN_CLAUDE", "BRAI
             "BRAIN_TOKEN_FILE", "FAKE_CLAUDE_REPLY", "FAKE_CLAUDE_LOG", "BRAIN_ROUTER_TIMEOUT",
             "BRAIN_JOB_TIMEOUT", "BRAIN_QUESTION_TIMEOUT", "BRAIN_FOLLOWUP", "BRAIN_AUTO_APPROVE", "BRAIN_ROUTER_MODEL",
             "BRAIN_SYSTEM_DIR", "BRAIN_SYSTEM_WAIT",
-            "BRAIN_LAPTOP_CMD", "BRAIN_LAPTOP_CONFIG", "BRAIN_LIMIT_HOOK", "FAKE_CLAUDE_STREAM"]
+            "BRAIN_LAPTOP_CMD", "BRAIN_LAPTOP_CONFIG", "BRAIN_LIMIT_HOOK", "FAKE_CLAUDE_STREAM",
+            "CALL_SOCKET", "BRAIN_CALL_ON_JOB", "BRAIN_CALL_QUIET"]
 
 
 def sh(cwd, *cmd):
@@ -32,7 +33,9 @@ class BrainCase(unittest.TestCase):
             BRAIN_CLAUDE=f"{sys.executable} {os.path.join(HERE, 'fake_claude.py')}",
             FAKE_CLAUDE_REPLY=p("reply.json"), FAKE_CLAUDE_LOG=p("calls.jsonl"), BRAIN_FOLLOWUP="", BRAIN_AUTO_APPROVE="0",
             BRAIN_SYSTEM_WAIT="0.3", BRAIN_SYSTEM_DIR=p("home"),
-            BRAIN_LAPTOP_CONFIG=p("laptop-cfg"), BRAIN_LIMIT_HOOK="", FAKE_CLAUDE_STREAM="1")
+            BRAIN_LAPTOP_CONFIG=p("laptop-cfg"), BRAIN_LIMIT_HOOK="", FAKE_CLAUDE_STREAM="1",
+            # never reach the real voice-call service (it would ring the phone)
+            CALL_SOCKET=p("call.sock"), BRAIN_CALL_ON_JOB="1", BRAIN_CALL_QUIET="")
         os.environ.pop("BRAIN_LAPTOP_CMD", None)
         os.makedirs(p("projects"))
         self.addCleanup(self._restore)

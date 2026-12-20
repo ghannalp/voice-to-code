@@ -91,6 +91,25 @@ def system_wait():
     return float(os.environ.get("BRAIN_SYSTEM_WAIT", "45"))
 
 
+def call_on_job():
+    """Phone the user (voice-call service) when a job finishes after the talk ended; BRAIN_CALL_ON_JOB=0 turns off."""
+    return os.environ.get("BRAIN_CALL_ON_JOB", "1") not in ("0", "no", "off", "false")
+
+
+def call_quiet_hours():
+    """(start, end) local hours with no calls, from BRAIN_CALL_QUIET="23-8"; empty value = never quiet."""
+    v = os.environ.get("BRAIN_CALL_QUIET", "23-8").strip()
+    if not v:
+        return None
+    a, b = v.split("-", 1)
+    return int(a), int(b)
+
+
+def call_socket():
+    return os.environ.get("CALL_SOCKET") or os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
+                                                         "voice-call.sock")
+
+
 LAPTOP_PROJECT = "(laptop)"  # jobs.project value for tasks run on the laptop over SSH
 
 

@@ -38,6 +38,7 @@ import voice  # noqa: E402
 log = logging.getLogger("brain.call")
 
 GREETING = "Merhaba, dinliyorum."
+NOTIFY_TAIL = "Başka bir şey var mı?"
 FILLER = "Bir bakayım."
 IDLE_BYE = "Sesini duyamadım, kapatıyorum. Görüşürüz."
 ERROR_REPLY = "Bir sorun oldu, tekrar söyler misin?"
@@ -214,6 +215,11 @@ class Conversation(threading.Thread):
         self.conversation_id = None
         self.turns = []  # per turn timings, for the report
         self.echo = []  # incoming levels while the Deck spoke (one list per reply), to tune barge-in
+        self.announcements = queue.Queue()  # things to tell the user mid-call (a job finished)
+
+    def announce(self, text):
+        """Say `text` at the next pause: not over the Deck's own speech, not while the user talks."""
+        self.announcements.put(text)
 
     def stop(self):
         self.stopped.set()
@@ -247,6 +253,9 @@ class Conversation(threading.Thread):
             except queue.Empty:
                 frame = None
             speaking = self.speaking() and not self.barged
+            if not speaking and not self.barged and not self.detector.in_speech and not self.announcements.empty():
+                self.speaker.say(self.announcements.get_nowait())
+                speaking = True
             if speaking != was_speaking:
                 if self.barge is not None:
                     self.barge.reset()  # keeps its noise floor
@@ -527,6 +536,7 @@ def build_sip(models, on_idle=None):
             self.playback = Playback()
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
+            self.greeting = None  # what the next outgoing call opens with (a job report), else GREETING
             self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
 
             self.ep = pj.Endpoint()
@@ -588,11 +598,12 @@ def build_sip(models, on_idle=None):
             log.info("codecs: %s", [(c.codecId, c.priority) for c in self.ep.codecEnum2() if c.priority])
 
         # -- called from the pjsua thread
-        def dial(self, uri):
+        def dial(self, uri, greeting=None):
             if self.call is not None:
                 log.warning("already in a call")
                 return
             log.info("dialing %s", uri)
+            self.greeting = greeting
             self.call = Call(self, self.acc)
             op = pj.CallOpParam(True)
             self.call.makeCall(uri, op)
@@ -611,8 +622,19 @@ def build_sip(models, on_idle=None):
             self.conversation = Conversation(queue.Queue(maxsize=3000), self.playback, self.models.stt,
                                              self.models.brain, self.models.tts,
                                              hangup=lambda: self.commands.put(self.hang_up_now),
+                                             greeting=self.greeting or GREETING,
                                              detector=main_detector(), barge=barge_detector())
+            self.greeting = None
             self.conversation.start()
+
+        def notify(self, text, uri):
+            """A background job finished: tell the user in the call going on, or call them."""
+            if self.conversation is not None:
+                self.conversation.announce(text)
+            elif self.call is None:
+                self.dial(uri, greeting=f"{text} {NOTIFY_TAIL}")
+            else:
+                log.warning("call is ringing, notification dropped: %s", text)
 
         def call_ended(self, call):
             conv, self.conversation = self.conversation, None
@@ -676,7 +698,8 @@ def socket_path():
 
 
 def listen_commands(phone, path):
-    """Unix socket: a line "dial [uri]" starts a call. Only this user can reach it (0600)."""
+    """Unix socket: "dial [uri]" starts a call; "notify <text>" says text in the call going on or calls
+    CALL_TARGET and opens with it (a background job finished). Only this user can reach it (0600)."""
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -693,7 +716,11 @@ def listen_commands(phone, path):
                 parts = line.split()
                 if parts and parts[0] == "dial":
                     uri = parts[1] if len(parts) > 1 else target
-                    phone.commands.put(lambda: phone.dial(uri))
+                    phone.commands.put(lambda uri=uri: phone.dial(uri))
+                    conn.sendall(b"ok\n")
+                elif parts and parts[0] == "notify" and len(parts) > 1:
+                    text = line.split(None, 1)[1][:500]
+                    phone.commands.put(lambda text=text: phone.notify(text, target))
                     conn.sendall(b"ok\n")
                 else:
                     conn.sendall(b"unknown command\n")

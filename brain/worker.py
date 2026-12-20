@@ -6,9 +6,11 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,9 +43,63 @@ def secret_hits(diff):
     return [name for name, rx in _SECRET_PATTERNS if rx.search(added)]
 
 
-def notify(job):
-    """Hook for phone call / Pushover (Phases 4-5). For now it only logs."""
+def _quiet(hour, quiet):
+    if not quiet:
+        return False
+    a, b = quiet
+    return a <= hour < b if a <= b else (hour >= a or hour < b)
+
+
+def job_message(job):
+    """What the Deck says when it calls about a finished job; None when there is nothing to call about."""
+    status, project = job["status"], job["project"]
+    summary = (job.get("summary") or "").strip()
+    if project in (config.SYSTEM_PROJECT, config.LAPTOP_PROJECT):
+        # a quick one was already answered in the talk (the "evet" request waits system_wait seconds)
+        took = (job.get("updated_at") or 0) - (job.get("created_at") or 0)
+        if took <= config.system_wait() + 5:
+            return None
+        where = "Steam Deck'teki" if project == config.SYSTEM_PROJECT else "Bilgisayardaki"
+        if status == "done":
+            return f"{where} iş bitti. {summary}".strip()
+        if status == "failed":
+            return f"{where} iş yapılamadı, ayrıntısı kayıtta."
+        return None
+    if status == "pushed":
+        return f"{project} projesindeki iş bitti ve GitHub'a gönderildi. {summary}".strip()
+    if status == "ready":
+        return f"{project} projesindeki iş hazır. {summary}".strip()
+    if status == "failed":
+        return f"{project} projesindeki iş başarısız oldu, ayrıntısı bilgisayardaki kayıtta."
+    return None
+
+
+def call_user(text, path=None):
+    """Ask the voice-call service to phone the user and say `text` (or say it in the call already going on)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5)
+        s.connect(path or config.call_socket())
+        s.sendall(("notify " + " ".join(text.split())[:400] + "\n").encode("utf-8"))
+        return s.recv(100).decode("utf-8", "replace").strip()
+
+
+def notify(job, now=None):
+    """A job reached a final state: phone the user about it (Phase 5 step 10), unless off or in quiet hours."""
     log.info("notify: job %s is %s", job["id"], job["status"])
+    msg = job_message(job)
+    if not msg or not config.call_on_job():
+        return None
+    hour = time.localtime(now).tm_hour
+    if _quiet(hour, config.call_quiet_hours()):
+        log.info("notify: quiet hours, not calling")
+        return None
+    try:
+        answer = call_user(msg)
+        log.info("notify: call requested (%s)", answer)
+        return answer
+    except OSError as e:
+        log.warning("notify: voice-call service unreachable: %s", e)
+        return None
 
 
 def git(cwd, *args, check=True):

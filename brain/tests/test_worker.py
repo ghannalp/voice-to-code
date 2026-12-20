@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 
 import helpers
 import db
@@ -182,3 +183,76 @@ class AutoApproveTests(helpers.BrainCase):
         self.assertEqual(worker.secret_hits("+key = 'sk-ant-abc'"), ["anahtar"])
         self.assertEqual(worker.secret_hits("+x@mail.test"), ["e-posta"])
         self.assertEqual(worker.secret_hits("-removed 10.0.0.1"), [])
+
+
+class NotifyTests(helpers.BrainCase):
+    """A finished job makes the Deck call (through the voice-call control socket)."""
+
+    def listen(self):
+        import socket
+        import threading
+        path = os.environ["CALL_SOCKET"]
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(1)
+        srv.settimeout(5)
+        self.addCleanup(srv.close)
+        got = []
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                got.append(conn.recv(4096).decode("utf-8"))
+                conn.sendall(b"ok\n")
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        return got, t
+
+    def job(self, **kw):
+        j = {"id": 7, "project": "demo", "status": "pushed", "summary": "README güncellendi.",
+             "created_at": 1000.0, "updated_at": 1300.0}
+        j.update(kw)
+        return j
+
+    def test_messages(self):
+        self.assertEqual(worker.job_message(self.job()),
+                         "demo projesindeki iş bitti ve GitHub'a gönderildi. README güncellendi.")
+        self.assertIn("hazır", worker.job_message(self.job(status="ready")))
+        self.assertIn("başarısız", worker.job_message(self.job(status="failed")))
+        self.assertIsNone(worker.job_message(self.job(status="approved")))
+        sys_job = self.job(project=worker.config.SYSTEM_PROJECT, status="done", summary="Kuruldu.")
+        self.assertEqual(worker.job_message(sys_job), "Steam Deck'teki iş bitti. Kuruldu.")
+        # a quick one was already answered in the talk itself
+        self.assertIsNone(worker.job_message(dict(sys_job, updated_at=1001.0)))
+        lap = self.job(project=worker.config.LAPTOP_PROJECT, status="failed")
+        self.assertIn("Bilgisayardaki", worker.job_message(lap))
+
+    def test_calls_over_socket(self):
+        got, t = self.listen()
+        self.assertEqual(worker.notify(self.job(summary="Bir\nsatır  daha.")), "ok")
+        t.join(5)
+        self.assertEqual(got, ["notify demo projesindeki iş bitti ve GitHub'a gönderildi. Bir satır daha.\n"])
+
+    def test_quiet_hours_and_off(self):
+        got, t = self.listen()
+        os.environ["BRAIN_CALL_QUIET"] = "0-24"
+        self.assertIsNone(worker.notify(self.job()))
+        os.environ["BRAIN_CALL_QUIET"] = ""
+        os.environ["BRAIN_CALL_ON_JOB"] = "0"
+        self.assertIsNone(worker.notify(self.job()))
+        self.assertEqual(got, [])
+
+    def test_quiet_window_wraps_midnight(self):
+        self.assertTrue(worker._quiet(23, (23, 8)))
+        self.assertTrue(worker._quiet(3, (23, 8)))
+        self.assertFalse(worker._quiet(8, (23, 8)))
+        self.assertFalse(worker._quiet(14, (23, 8)))
+        self.assertTrue(worker._quiet(14, (13, 15)))
+        self.assertFalse(worker._quiet(14, None))
+
+    def test_service_down_is_not_an_error(self):
+        self.assertIsNone(worker.notify(self.job()))  # no socket: logged, job flow goes on

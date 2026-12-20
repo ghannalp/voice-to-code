@@ -285,5 +285,34 @@ class HushTests(unittest.TestCase):
             self.assertFalse(talkflow.is_hush(t), t)
 
 
+class AnnounceTests(unittest.TestCase):
+    """A job finishing during a call is told at the next pause."""
+    make = ConversationTests.make
+
+    def test_announce_after_greeting(self):
+        conv, frames, line, asked, hung = self.make([])
+        conv.announce("demo projesindeki iş bitti.")
+        conv.start()
+        deadline = time.monotonic() + 5
+        while b"bitti" not in bytes(line.played) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        conv.stop()
+        conv.join(2)
+        played = bytes(line.played).decode("utf-8")
+        self.assertTrue(played.startswith("Merhaba, dinliyorum.|"), played)
+        self.assertIn("demo projesindeki iş bitti.|", played)
+        self.assertEqual(asked, [])
+
+    def test_job_greeting(self):
+        conv, frames, line, asked, hung = self.make([], greeting="İş bitti. " + call.NOTIFY_TAIL)
+        conv.start()
+        deadline = time.monotonic() + 5
+        while b"var mi" not in bytes(line.played).replace("ı".encode(), b"i") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        conv.stop()
+        conv.join(2)
+        self.assertIn("Başka bir şey var mı?", bytes(line.played).decode("utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
