@@ -38,8 +38,9 @@ class EndpointDetector:
     """
 
     def __init__(self, min_level=300.0, ratio=3.0, start_frames=3, min_speech_ms=250, silence_ms=700,
-                 max_ms=30000, pre_roll_ms=300, frame_ms=FRAME_MS):
+                 max_ms=30000, pre_roll_ms=300, frame_ms=FRAME_MS, max_noise=None):
         self.min_level = min_level
+        self.max_noise = max_noise  # cap on the noise floor, so loud echo or speech cannot raise the bar for ever
         self.ratio = ratio
         self.start_frames = start_frames
         self.min_speech = max(1, min_speech_ms // frame_ms)
@@ -71,6 +72,8 @@ class EndpointDetector:
                 self.noise = 0.7 * self.noise + 0.3 * level
             else:
                 self.noise = 0.98 * self.noise + 0.02 * level
+            if self.max_noise is not None and self.noise > self.max_noise:
+                self.noise = self.max_noise
             self.frames.append(frame)
             if len(self.frames) > self.pre_roll + self.start_frames:
                 self.frames.pop(0)

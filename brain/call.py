@@ -16,7 +16,7 @@ CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (required, sip:us
 CALL_ALLOW (comma separated SIP users that may call in; default the target's user), CALL_STT_URL,
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2),
 CALL_HOLD_MS (1500: wait for the rest of a sentence that trails off, 0 = off),
-CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (240),
+CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (160), CALL_BARGE_MAX_FLOOR (= level),
 CALL_SILENCE_MS (end of utterance after this much quiet, 700).
 The password is read from its file and never logged.
 """
@@ -354,7 +354,7 @@ class Conversation(threading.Thread):
                 log.info("ignored (noise/empty): %r", text)
                 return False
             log.info("heard: %s", text)
-            if barged and talkflow.is_hush(text) and self.held is None:
+            if barged and self.held is None and talkflow.is_cut_off(text, t["speech_s"]):
                 self.speak(talkflow.HUSH_REPLY)
                 self.turns.append(t)
                 return False
@@ -421,8 +421,9 @@ def barge_detector():
     """The detector used while the Deck speaks, from CALL_BARGE*; None when barge-in is off."""
     if env("CALL_BARGE", "1") in ("0", "no", "off", "false"):
         return None
-    ms = int(env("CALL_BARGE_MS", "240"))
-    return voice.EndpointDetector(min_level=float(env("CALL_BARGE_LEVEL", "600")),
+    ms = int(env("CALL_BARGE_MS", "160"))
+    level = float(env("CALL_BARGE_LEVEL", "600"))
+    return voice.EndpointDetector(min_level=level, max_noise=float(env("CALL_BARGE_MAX_FLOOR", str(level))),
                                   ratio=float(env("CALL_BARGE_RATIO", "4")),
                                   start_frames=max(1, ms // voice.FRAME_MS),
                                   silence_ms=int(env("CALL_SILENCE_MS", "700")))

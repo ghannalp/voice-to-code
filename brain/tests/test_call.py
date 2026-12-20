@@ -47,6 +47,15 @@ class DetectorTests(unittest.TestCase):
         secs = len(pcm) / 2 / voice.RATE
         self.assertTrue(0.8 < secs < 1.6, secs)  # 0.8 s speech + pre-roll + a short tail
 
+    def test_capped_noise_floor_still_hears_speech(self):
+        # loud echo for a long time must not raise the bar above level x ratio (live call 2026-12-20)
+        d = voice.EndpointDetector(min_level=600, ratio=4, start_frames=8, max_noise=600)
+        for f in tone(2800, 500):  # rms ~2000: under the bar, but would lift an uncapped floor to ~2000
+            self.assertIsNone(d.push(f))
+        self.assertLessEqual(d.noise, 600)
+        events = [d.push(f) for f in tone(5000, 8)]
+        self.assertEqual(events[-1], "start")
+
     def test_short_click_is_not_an_utterance(self):
         det = voice.EndpointDetector()
         frames = silence(25, 50) + tone(5000, 4) + silence(60, 50)
@@ -283,6 +292,13 @@ class HushTests(unittest.TestCase):
             self.assertTrue(talkflow.is_hush(t), t)
         for t in ("hava nasıl", "dur ve projeyi anlat", "", "bir"):
             self.assertFalse(talkflow.is_hush(t), t)
+
+    def test_short_word_over_the_deck_is_a_cut_off(self):
+        import talkflow
+        self.assertTrue(talkflow.is_cut_off("Duz.", 0.8))  # "dur", misheard (live call 2026-12-20)
+        self.assertTrue(talkflow.is_cut_off("Tamam anladım", 1.5))
+        self.assertFalse(talkflow.is_cut_off("Ankara", 1.6))  # a longer word is a real answer
+        self.assertFalse(talkflow.is_cut_off("Ankara'nın nüfusu kaç?", 1.0))
 
 
 class AnnounceTests(unittest.TestCase):

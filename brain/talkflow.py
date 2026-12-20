@@ -89,6 +89,13 @@ _HUSH_ANCHORS = {"dur", "sus", "yeter", "bekle", "anladım", "tamam", "tamamdır
 HUSH_REPLY = "Tamam, dinliyorum."
 
 
+def is_cut_off(text, speech_s):
+    """Said over the Deck: a hush phrase, or a single short word (a "dur" that whisper heard as "duz")."""
+    if is_hush(text):
+        return True
+    return speech_s <= 1.2 and len(normalize(text).split()) == 1
+
+
 def is_hush(text):
     """True for a short "dur / sus / tamam anladım" style phrase said while the Deck was talking."""
     words = normalize(text).split()
