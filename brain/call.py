@@ -465,6 +465,45 @@ class Models:
 
 # ---------------------------------------------------------------- SIP (pjsua2)
 
+def route_ip(probe_addr=("1.1.1.1", 53)):
+    """The local address the default route uses now (no packet is sent), or None with no network."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(probe_addr)
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+class NetWatch:
+    """Notices what silently breaks the SIP connection: a new network (WiFi, hotspot) or a wake from sleep."""
+
+    def __init__(self, probe=route_ip, every=3.0, clock=time.monotonic, wall=time.time):
+        self.probe, self.every, self.clock, self.wall = probe, every, clock, wall
+        self.ip = probe()
+        self.checked = clock()
+        self.offset = wall() - self.checked  # grows by the time spent asleep (monotonic stops then)
+
+    def check(self):
+        """Reason to rebuild the connection, or None. Cheap to call often."""
+        now = self.clock()
+        if now - self.checked < self.every:
+            return None
+        self.checked = now
+        offset = self.wall() - now
+        slept = offset - self.offset > 20
+        self.offset = offset
+        ip = self.probe()
+        old, self.ip = self.ip, ip
+        if ip is None:
+            return None  # no network yet: act when one comes
+        if ip != old:
+            return f"network changed ({'none' if old is None else 'old'} -> new)"
+        if slept:
+            return "woke from sleep"
+        return None
+
+
 class Notices:
     """Job reports for the user. Phone once; if that call is not answered (missed or declined), never call
     again for them: keep every report until the user calls in, then open that call with why we called."""
@@ -603,6 +642,7 @@ def build_sip(models, on_idle=None):
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
             self.reg_failures = 0
+            self.net = NetWatch()
             self.notices = Notices()  # job reports: one call, then wait for the user to call back
             self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
 
@@ -724,10 +764,20 @@ def build_sip(models, on_idle=None):
             if on_idle:
                 on_idle(self)
 
+        def rebuild(self, reason):
+            log.warning("%s: rebuilding the SIP connection", reason)
+            try:
+                self.ep.handleIpChange(pj.IpChangeParam())
+            except Exception:
+                log.exception("handleIpChange failed")
+
         def loop(self, until=None):
             """Run the pjsua event loop on this thread until `until()` is true."""
             while not (until and until()):
                 self.ep.libHandleEvents(20)
+                reason = self.net.check()
+                if reason:
+                    self.rebuild(reason)
                 try:
                     while True:
                         self.commands.get_nowait()()
@@ -795,6 +845,9 @@ def listen_commands(phone, path):
                 elif parts and parts[0] == "notify" and len(parts) > 1:
                     text = line.split(None, 1)[1][:500]
                     phone.commands.put(lambda text=text: phone.notify(text, target))
+                    conn.sendall(b"ok\n")
+                elif parts and parts[0] == "reconnect":
+                    phone.commands.put(lambda: phone.rebuild("asked on the control socket"))
                     conn.sendall(b"ok\n")
                 else:
                     conn.sendall(b"unknown command\n")

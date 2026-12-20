@@ -387,3 +387,40 @@ class NoticesTests(unittest.TestCase):
         self.assertFalse(n.add(busy=True))
         n.keep("A.", dialing=False)
         self.assertEqual(n.connected(), "A. " + call.NOTIFY_TAIL)  # we never called: no "Seni aramıştım"
+
+
+class NetWatchTests(unittest.TestCase):
+    def make(self, ips):
+        self.t = [0.0]
+        self.w = [1000.0]
+        it = iter(ips)
+        return call.NetWatch(probe=lambda: next(it), every=3.0, clock=lambda: self.t[0], wall=lambda: self.w[0])
+
+    def step(self, nw, secs, slept=0.0):
+        self.t[0] += secs
+        self.w[0] += secs + slept
+        return nw.check()
+
+    def test_same_network_is_quiet(self):
+        nw = self.make(["10.0.0.2", "10.0.0.2", "10.0.0.2"])
+        self.assertIsNone(self.step(nw, 1))  # too soon: not even probed
+        self.assertIsNone(self.step(nw, 3))
+        self.assertIsNone(self.step(nw, 3))
+
+    def test_new_network(self):
+        nw = self.make(["10.0.0.2", "172.20.10.3"])
+        self.assertIn("network changed", self.step(nw, 3))
+
+    def test_lost_then_back(self):
+        nw = self.make(["10.0.0.2", None, "172.20.10.3"])
+        self.assertIsNone(self.step(nw, 3))
+        self.assertIn("network changed", self.step(nw, 3))
+
+    def test_wake_from_sleep(self):
+        nw = self.make(["10.0.0.2", "10.0.0.2", "10.0.0.2"])
+        self.assertEqual(self.step(nw, 3, slept=600), "woke from sleep")
+        self.assertIsNone(self.step(nw, 3))
+
+    def test_route_ip_returns_text_or_none(self):
+        ip = call.route_ip()
+        self.assertTrue(ip is None or ip.count(".") == 3)
