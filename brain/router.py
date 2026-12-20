@@ -68,7 +68,7 @@ def _route(text, session_id):
             "--json-schema", json.dumps(SCHEMA)]
     if session_id:
         args += ["--resume", session_id]
-    return claude_cli.run(args, _neutral_dir(), config.router_timeout())
+    return claude_cli.run(args, _neutral_dir(), config.router_timeout(), early=True)
 
 
 def _ask_project(project_dir, text):
@@ -76,7 +76,7 @@ def _ask_project(project_dir, text):
             "--output-format", "json", "--model", "sonnet",
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", "Bash(git log:*)", "Bash(git status:*)", "Bash(git diff:*)"]
-    data = claude_cli.run(args, project_dir, config.question_timeout())
+    data = claude_cli.run(args, project_dir, config.question_timeout(), early=True)
     res = data.get("result")
     if not isinstance(res, str) or not res.strip():
         raise claude_cli.ClaudeError("empty project answer")

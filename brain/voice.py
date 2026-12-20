@@ -2,11 +2,14 @@
 
 - `EndpointDetector`: simple energy VAD on 16-bit mono frames; says when an utterance starts and ends.
 - `wav_bytes`, `float_to_pcm16`: small format helpers.
-- `fix_transcript`: correction list for words whisper often gets wrong in this project.
+- `fix_transcript`: correction list for words whisper often gets wrong in this project, and short commands
+  ("evet", "dur", "kapat") snapped to the nearest known word.
+- `snap_projects`: project names heard close enough ("foto cat") written as the folder name ("fotocut").
 - `stt_prompt`: the "initial prompt" that nudges whisper towards project words.
 - `transcribe`: one HTTP call to a running whisper.cpp server.
 """
 import array
+import difflib
 import io
 import json
 import math
@@ -154,7 +157,79 @@ def fix_transcript(text):
     out = text.strip()
     for wrong in sorted(CORRECTIONS, key=len, reverse=True):
         out = re.sub(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", CORRECTIONS[wrong], out, flags=re.IGNORECASE)
-    return out
+    return snap_short(out)
+
+
+# Short replies the call understands. A whole utterance of at most SHORT_MAX words, each word close to one of these
+# and starting with the same letter, is read as that word ("Duz." -> "Dur.", "Evat" -> "Evet").
+COMMANDS = ("evet", "hayır", "dur", "sus", "tamam", "kapat", "onayla", "onaylıyorum", "görüşürüz", "teşekkürler",
+            "olur", "iptal", "vazgeç", "devam", "yap", "başla")
+SHORT_MAX = 3
+
+
+def _lower(text):
+    return text.replace("İ", "i").replace("I", "ı").lower()
+
+
+def _snap_word(word):
+    if word in COMMANDS:
+        return word
+    if len(word) < 3:
+        return None
+    cutoff = 0.6 if len(word) <= 3 else 0.75
+    for c in difflib.get_close_matches(word, COMMANDS, n=3, cutoff=cutoff):
+        if c[0] == word[0]:
+            return c
+    return None
+
+
+def snap_short(text):
+    words = re.findall(r"\w+", _lower(text))
+    if not words or len(words) > SHORT_MAX or any(w.isdigit() for w in words):
+        return text
+    snapped = [_snap_word(w) for w in words]
+    if None in snapped or snapped == words:
+        return text
+    out = " ".join(snapped)
+    return out[0].upper() + out[1:] + "."
+
+
+_ASCII = str.maketrans("çğıöşüâî", "cgiosuai")
+
+
+def _key(text):
+    return re.sub(r"[^a-z0-9]", "", _lower(text).translate(_ASCII))
+
+
+def snap_projects(text, projects, cutoff=0.85):
+    """Write a project name heard as one to three words ("berber siteleri", "foto cat") as its folder name."""
+    keys = {_key(p): p for p in projects if len(_key(p)) >= 6}
+    if not keys:
+        return text
+    spans = [m.span() for m in re.finditer(r"\w+", text)]
+    out, i, last = [], 0, 0
+    while i < len(spans):
+        hit, hit_ratio = None, cutoff
+        for n in (1, 2, 3):  # the closest span wins, so a neighbouring word is not swallowed
+            if i + n > len(spans):
+                break
+            start, end = spans[i][0], spans[i + n - 1][1]
+            key = _key(text[start:end])
+            if len(key) < 6:
+                continue
+            for k, name in keys.items():
+                if key[0] != k[0]:  # "nasıl ilan otomasyon" must not take "nasıl" along
+                    continue
+                r = difflib.SequenceMatcher(None, key, k).ratio()
+                if r > hit_ratio or (hit is None and r == hit_ratio):
+                    hit, hit_ratio = (n, start, end, name), r
+        if hit:
+            n, start, end, name = hit
+            out.append(text[last:start] + name)
+            last, i = end, i + n
+        else:
+            i += 1
+    return "".join(out) + text[last:]
 
 
 # whisper hallucinates these on silence or noise

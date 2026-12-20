@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fake `claude` CLI for tests. Config: JSON file named by FAKE_CLAUDE_REPLY with keys
-router / question / job, each: {structured_output, result, session_id, is_error, raw, sleep, write}.
+router / question / job, each: {structured_output, result, session_id, is_error, raw, sleep, write, linger}.
 argv and cwd are appended as JSON lines to FAKE_CLAUDE_LOG."""
 import json
 import os
@@ -39,3 +39,6 @@ if "--output-format" in argv and argv[argv.index("--output-format") + 1] == "str
         "five_hour": {"utilization": 0.25, "resetsAt": 1800000000}}}}))
     print(json.dumps({"type": "assistant", "message": {"content": []}}))
 print(json.dumps(out))
+sys.stdout.flush()
+if spec.get("linger"):  # the real CLI keeps running for a moment after the result line
+    time.sleep(spec["linger"])

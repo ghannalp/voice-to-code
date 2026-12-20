@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 
 from helpers import BrainCase
 
@@ -27,6 +28,24 @@ class ClaudeCliTest(BrainCase):
         self.assertIn("--verbose", argv)
         event = json.loads(open(out).read().strip())
         self.assertEqual(event["type"], "rate_limit_event")
+
+    def test_early_returns_on_the_result_line(self):
+        self.set_reply({"question": {"result": "Hızlı.", "linger": 2}})
+        t = time.monotonic()
+        data = claude_cli.run(["-p", "x", "--output-format", "json"], self.tmp, 30, early=True)
+        self.assertEqual(data["result"], "Hızlı.")
+        self.assertLess(time.monotonic() - t, 1.5)
+        t = time.monotonic()
+        claude_cli.run(["-p", "x", "--output-format", "json"], self.tmp, 30)  # default: waits for the exit
+        self.assertGreaterEqual(time.monotonic() - t, 2)
+
+    def test_early_still_times_out_and_raises_errors(self):
+        self.set_reply({"question": {"sleep": 3}})
+        with self.assertRaises(claude_cli.ClaudeTimeout):
+            claude_cli.run(["-p", "x", "--output-format", "json"], self.tmp, 0.5, early=True)
+        self.set_reply({"question": {"is_error": True, "result": "boom"}})
+        with self.assertRaises(claude_cli.ClaudeError):
+            claude_cli.run(["-p", "x", "--output-format", "json"], self.tmp, 30, early=True)
 
     def test_hook_missing_or_off_is_fine(self):
         os.environ["BRAIN_LIMIT_HOOK"] = os.path.join(self.tmp, "nope")
