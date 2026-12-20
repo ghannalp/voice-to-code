@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   project TEXT, task TEXT, status TEXT, branch TEXT, summary TEXT,
   log_path TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS pending(
-  conversation_id TEXT PRIMARY KEY, task TEXT, created_at REAL);
+  conversation_id TEXT PRIMARY KEY, task TEXT, created_at REAL, target TEXT);
 """
 
 
@@ -21,6 +21,8 @@ def connect():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    if "target" not in [r[1] for r in conn.execute("PRAGMA table_info(pending)")]:
+        conn.execute("ALTER TABLE pending ADD COLUMN target TEXT")  # older databases
     return conn
 
 
@@ -91,15 +93,15 @@ def requeue_running(conn):
 
 
 # --- system tasks waiting for a spoken "evet" ---
-def set_pending(conn, cid, task, now=None):
+def set_pending(conn, cid, task, now=None, target=config.SYSTEM_PROJECT):
     now = now if now is not None else time.time()
     with conn:
-        conn.execute("INSERT OR REPLACE INTO pending(conversation_id, task, created_at) VALUES(?,?,?)",
-                     (cid, task, now))
+        conn.execute("INSERT OR REPLACE INTO pending(conversation_id, task, created_at, target) VALUES(?,?,?,?)",
+                     (cid, task, now, target))
 
 
 def pop_pending(conn, cid, now=None):
-    """Remove and return the conversation's pending system task, or None (also None if it expired)."""
+    """Remove and return the conversation's pending task as (target, task), or None (also None if it expired)."""
     if not cid:
         return None
     now = now if now is not None else time.time()
@@ -108,4 +110,6 @@ def pop_pending(conn, cid, now=None):
         return None
     with conn:
         conn.execute("DELETE FROM pending WHERE conversation_id=?", (cid,))
-    return row["task"] if now - row["created_at"] <= config.PENDING_TTL else None
+    if now - row["created_at"] > config.PENDING_TTL:
+        return None
+    return (row["target"] or config.SYSTEM_PROJECT, row["task"])

@@ -91,6 +91,27 @@ def system_wait():
     return float(os.environ.get("BRAIN_SYSTEM_WAIT", "45"))
 
 
+LAPTOP_PROJECT = "(laptop)"  # jobs.project value for tasks run on the laptop over SSH
+
+
+def laptop_cmd():
+    """argv that runs the laptop's forced-command script over SSH (the task goes on stdin), or None if not set up.
+
+    BRAIN_LAPTOP_CMD overrides it (tests). Otherwise the target (user@host) is the first line of
+    ~/.config/voice-to-code/laptop-target, and the key is laptop_key next to it: both stay out of the repo.
+    """
+    if os.environ.get("BRAIN_LAPTOP_CMD"):
+        return shlex.split(os.environ["BRAIN_LAPTOP_CMD"])
+    cfg = Path(os.environ.get("BRAIN_LAPTOP_CONFIG", HOME / ".config/voice-to-code"))
+    try:
+        target = (cfg / "laptop-target").read_text().split()[0]
+    except (OSError, IndexError):
+        return None
+    return ["ssh", "-i", str(cfg / "laptop_key"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+            "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={cfg / 'laptop_known_hosts'}", target]
+
+
 def system_dir():
     """Where system tasks start (the Deck's home folder)."""
     return Path(os.environ.get("BRAIN_SYSTEM_DIR", HOME))

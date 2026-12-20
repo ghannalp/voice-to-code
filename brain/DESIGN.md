@@ -112,3 +112,13 @@ Runs in the `ubuntu` distrobox with the TTS venv's Python (EMA Lightning + pjsua
 - `call.py serve` (`voice-call.service`): stays registered, answers calls from `CALL_ALLOW` only, dials on
   `call.py dial` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600). `call.py once`: one outgoing call.
 - Tests: `tests/test_call.py` (VAD, helpers, conversation flow with fake STT/brain/TTS).
+
+## Laptop tasks
+
+`laptop_task` works like a system task (spoken "evet" first, same 45 s wait), but the worker runs it on the laptop:
+it opens SSH over Tailscale with a key used only for this (`~/.config/voice-to-code/laptop_key`; the target
+`user@host` is in `laptop-target` next to it, both outside the repo) and sends the task on stdin. On the laptop,
+`laptop/install.sh` sets up openssh-server (key login only, SSH open only on `tailscale0`) and pins the Deck's key
+to a forced command (`restrict,from=<deck>,command=voice-to-code-laptop-task`), a copy of `laptop/run-task.sh`
+kept outside the synced folder. That script starts the laptop's own `claude` (its login and rules) with
+`laptop/laptop_task.md`. If SSH cannot connect (exit 255) the job is answered "the laptop is off or offline".

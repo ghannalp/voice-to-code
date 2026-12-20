@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Job worker: runs queued coding jobs in a throwaway clone, pushes approved ones (see DESIGN.md)."""
+import json
 import logging
 import os
 import re
@@ -80,10 +81,45 @@ def run_system_job(conn, job):
     db.update_job(conn, jid, status="done", summary=summary)
 
 
+LAPTOP_OFF_SUMMARY = "Bilgisayara ulaşamadım, kapalı ya da internete bağlı değil."
+
+
+def run_laptop_job(conn, job):
+    """A confirmed task on the laptop: SSH starts the laptop's own Claude (its login, its rules) with the task."""
+    jid = job["id"]
+    log_path = config.state_dir() / "logs" / f"job-{jid}.log"
+    log_path.parent.mkdir(exist_ok=True)
+    db.update_job(conn, jid, log_path=str(log_path))
+    argv = config.laptop_cmd()
+    if argv is None:
+        raise RuntimeError("laptop is not set up (~/.config/voice-to-code/laptop-target)")
+    try:
+        proc = subprocess.run(argv, input=job["task"], capture_output=True, text=True, encoding="utf-8",
+                              timeout=config.job_timeout())
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("laptop task timed out")
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(f"$ {' '.join(argv)}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n")
+    if proc.returncode == 255:  # ssh itself failed: the laptop is off, asleep or offline
+        db.update_job(conn, jid, status="done", summary=LAPTOP_OFF_SUMMARY)
+        return
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        raise RuntimeError(f"bad output from laptop (exit {proc.returncode})")
+    if not isinstance(data, dict) or data.get("is_error"):
+        raise RuntimeError(f"laptop claude failed: {proc.stdout[:300]!r}")
+    s = claude_cli.structured(data) or {}
+    summary = (s.get("summary_tr") or "").strip() or "İş bitti."
+    db.update_job(conn, jid, status="done", summary=summary)
+
+
 def run_job(conn, job):
     jid = job["id"]
     if job["project"] == config.SYSTEM_PROJECT:
         return run_system_job(conn, job)
+    if job["project"] == config.LAPTOP_PROJECT:
+        return run_laptop_job(conn, job)
     src = router.project_path(job["project"])
     if src is None:
         raise RuntimeError(f"unknown project {job['project']!r}")

@@ -1,3 +1,4 @@
+import json
 import os
 
 import helpers
@@ -67,6 +68,30 @@ class WorkerTests(helpers.BrainCase):
         work = os.environ["BRAIN_WORK"]
         self.assertFalse(os.path.isdir(work) and os.listdir(work))  # no clone, no git
         self.assertFalse(worker.process_one(conn))  # "done" is final: nothing to push
+
+    def test_laptop_job(self):
+        stdin = self.fake_laptop(json.dumps({"type": "result", "is_error": False,
+                                             "structured_output": {"summary_tr": "Ekranı kararttım."}}))
+        conn, jid = self.queue(project="(laptop)", task="Dim the screen.")
+        self.assertTrue(worker.process_one(conn))
+        job = db.get_job(conn, jid)
+        self.assertEqual((job["status"], job["summary"]), ("done", "Ekranı kararttım."), job["error"])
+        self.assertEqual(open(stdin).read(), "Dim the screen.")
+        self.assertEqual(self.calls(), [])  # the Deck's own Claude is not used
+
+    def test_laptop_off(self):
+        self.fake_laptop("", code=255)
+        conn, jid = self.queue(project="(laptop)", task="Dim the screen.")
+        worker.process_one(conn)
+        job = db.get_job(conn, jid)
+        self.assertEqual(job["status"], "done")
+        self.assertIn("ulaşamadım", job["summary"])
+
+    def test_laptop_error_fails(self):
+        self.fake_laptop(json.dumps({"is_error": True, "result": "x"}), code=1)
+        conn, jid = self.queue(project="(laptop)", task="Dim the screen.")
+        worker.process_one(conn)
+        self.assertEqual(db.get_job(conn, jid)["status"], "failed")
 
     def test_no_changes_fails(self):
         self.make_repo("demo")

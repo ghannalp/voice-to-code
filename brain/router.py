@@ -19,7 +19,8 @@ CONFIRM_QUESTION = "Onaylıyor musun?"
 SYSTEM_START_REPLY = "Biraz uzun sürecek, arka planda devam ediyorum."
 SYSTEM_FAILED_REPLY = "Bu işi yapamadım, ayrıntısı bilgisayardaki kayıtta."
 SYSTEM_CANCEL_REPLY = "Tamam, yapmıyorum."
-KINDS = ("chat", "project_question", "project_task", "system_task")
+KINDS = ("chat", "project_question", "project_task", "system_task", "laptop_task")
+NO_LAPTOP_REPLY = "Bilgisayara bağlanma ayarı yapılmamış, bunu şu an yapamıyorum."
 
 SCHEMA = {
     "type": "object",
@@ -86,12 +87,13 @@ def _answer_pending(text, conversation_id):
     """If a system task waits for "evet" in this conversation, settle it. Returns a reply dict or None."""
     conn = db.connect()
     try:
-        task = db.pop_pending(conn, conversation_id)
-        if task is None:
+        pending = db.pop_pending(conn, conversation_id)
+        if pending is None:
             return None
+        target, task = pending
         yes = talkflow.confirm(text)
         if yes:
-            jid = db.add_job(conn, config.SYSTEM_PROJECT, task)
+            jid = db.add_job(conn, target, task)
             return _wait_system_job(conn, jid, conversation_id)
         if yes is False:
             return {"reply": SYSTEM_CANCEL_REPLY, "conversation_id": conversation_id, "kind": "system_cancel"}
@@ -159,7 +161,8 @@ def _job_status():
     if not jobs:
         return "Henüz hiç kod işi yok."
     j = jobs[0]
-    where = "Steam Deck'te" if j["project"] == config.SYSTEM_PROJECT else f"{j['project']} projesinde"
+    where = {config.SYSTEM_PROJECT: "Steam Deck'te", config.LAPTOP_PROJECT: "bilgisayarda"}.get(
+        j["project"], f"{j['project']} projesinde")
     out = f"Son iş, {where}, {_STATUS_TR.get(j['status'], j['status'])}."
     if j["status"] in ("ready", "approved", "pushed", "done") and j.get("summary"):
         out += " " + j["summary"]
@@ -215,12 +218,15 @@ def _handle(text, conversation_id):
                     out["reply"] = UNKNOWN_PROJECT_REPLY
                 else:
                     out["job_id"] = db.add_job(conn, pdir.name, task)
-            elif kind == "system_task":
+            elif kind in ("system_task", "laptop_task"):
                 task = (s.get("task") or "").strip()
                 if not task:
                     out["reply"] = ERROR_REPLY
+                elif kind == "laptop_task" and config.laptop_cmd() is None:
+                    out["reply"] = NO_LAPTOP_REPLY
                 else:
-                    db.set_pending(conn, cid, task)
+                    target = config.LAPTOP_PROJECT if kind == "laptop_task" else config.SYSTEM_PROJECT
+                    db.set_pending(conn, cid, task, target=target)
                     out["reply"] = reply.rstrip() + " " + CONFIRM_QUESTION
         except claude_cli.ClaudeTimeout as e:
             log.error("router timeout: %s", e)

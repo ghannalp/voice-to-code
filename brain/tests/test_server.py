@@ -193,6 +193,27 @@ class ServerTests(helpers.BrainCase):
         self.assertEqual((out["reply"], out["kind"], out["end"]), ("Parlaklığı yarıya indirdim.", "end", True))
         self.assertEqual(out["action"], "system_done")
 
+    def ask_laptop(self):
+        self.set_reply({"router": {"structured_output": {
+            "kind": "laptop_task", "reply": "Bilgisayarın ekranını karartacağım.", "project": None,
+            "task": "Dim the screen."}}})
+        _, out = self.req("POST", "/talk", {"text": "bilgisayarın ekranını kısar mısın"})
+        return out
+
+    def test_laptop_task_not_set_up(self):
+        out = self.ask_laptop()
+        self.assertIn("ayarı yapılmamış", out["reply"])
+        _, again = self.req("POST", "/talk", {"text": "evet", "conversation_id": out["conversation_id"]})
+        self.assertEqual(self.req("GET", "/jobs")[1]["jobs"], [])
+
+    def test_laptop_task_needs_yes(self):
+        self.fake_laptop("{}")
+        out = self.ask_laptop()
+        self.assertEqual(out["reply"], "Bilgisayarın ekranını karartacağım. Onaylıyor musun?")
+        _, out = self.req("POST", "/talk", {"text": "evet", "conversation_id": out["conversation_id"]})
+        st, job = self.req("GET", f"/jobs/{out['job_id']}")
+        self.assertEqual((job["project"], job["task"]), ("(laptop)", "Dim the screen."))
+
     def test_silence_ends(self):
         st, out = self.req("POST", "/talk", {"text": "  "})
         self.assertEqual((st, out["kind"], out["end"]), (200, "end", True))

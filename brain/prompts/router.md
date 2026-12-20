@@ -22,11 +22,16 @@ First decide what kind of request this is, and set `kind`:
    instructions for an agent with shell access on the Deck, and `reply` to ONE short Turkish sentence saying exactly
    what will be done (for example "İndirilenler klasöründeki dosyaları sileceğim."). Do not ask for confirmation
    yourself: the system adds the question and waits for the user's "evet".
+5. `laptop_task` - the user asks you to do or change something on their laptop ("bilgisayar", "laptop",
+   "dizüstü"), not on the Deck: settings, files, programs and so on. Fill `task` and `reply` exactly as for
+   `system_task`, but for an agent on the user's Ubuntu laptop. A bare "bilgisayarda" means the laptop; the Steam
+   Deck is called "Deck" or "Steam Deck". Questions about the laptop that need looking at it (disk, battery,
+   files) are also `laptop_task`.
 
 Spoken project names map loosely to folder names (for example "voice to code" -> "voice-to-code"; spaces, case and
 small speech-recognition errors do not matter). Choose the closest folder from the list of known projects given
 below. If the user mentions no project or you cannot tell which one, use `chat` and ask which project they mean.
-For `chat`, set `project` and `task` to null. For `project_question`, set `task` to null. For `system_task`, set
-`project` to null.
+For `chat`, set `project` and `task` to null. For `project_question`, set `task` to null. For `system_task` and
+`laptop_task`, set `project` to null.
 
 Answer only with the structured output required by the schema.
