@@ -77,7 +77,9 @@ at once: the reply says what will be done and ends with "Onaylıyor musun?"; the
 task, created_at)` for 3 minutes. A short "evet / onayla / tamam" in the same conversation (`talkflow.confirm`, no
 Claude call) queues a job with `project = "(sistem)"`; "hayır / vazgeç" cancels; anything else drops it. The worker runs
 it in the home folder (`BRAIN_SYSTEM_DIR`) with `--permission-mode bypassPermissions` and `prompts/system_task.md`,
-no git; status `done` with a spoken summary. No host root: host `sudo` needs a password, by the user's choice.
+no git; status `done` with a spoken summary. The "evet" request waits up to `BRAIN_SYSTEM_WAIT` (45 s) for the
+worker: a finished task is answered with its summary and `kind: end` (the Shortcut stops); otherwise "arka planda devam
+ediyorum". An empty `text` (the phone heard silence) also ends the conversation. No host root: host `sudo` needs a password, by the user's choice.
 
 ## Files
 ```

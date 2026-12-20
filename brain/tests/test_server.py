@@ -7,6 +7,7 @@ import time
 import helpers
 import db
 import server
+import worker
 
 ROUTER_CHAT = {"router": {"structured_output": {"kind": "chat", "reply": "Bu bir meşe ağacı.",
                                                  "project": None, "task": None}}}
@@ -160,7 +161,9 @@ class ServerTests(helpers.BrainCase):
         cid = self.ask_system()
         n = len(self.calls())
         _, out = self.req("POST", "/talk", {"text": "Evet, onaylıyorum.", "conversation_id": cid})
-        self.assertEqual(out["kind"], "system_start")
+        # no worker here, so the short wait runs out: it goes on in the background
+        self.assertEqual((out["kind"], out["end"]), ("system_start", False))
+        self.assertEqual(out["reply"], "Biraz uzun sürecek, arka planda devam ediyorum.")
         self.assertEqual(len(self.calls()), n)  # no Claude call for the "evet"
         st, job = self.req("GET", f"/jobs/{out['job_id']}")
         self.assertEqual((job["status"], job["project"], job["task"]), ("queued", "(sistem)", "Empty ~/Downloads."))
@@ -168,6 +171,32 @@ class ServerTests(helpers.BrainCase):
         _, again = self.req("POST", "/talk", {"text": "evet", "conversation_id": cid})
         self.assertEqual(again["kind"], "go_on")
         self.assertEqual(len(self.req("GET", "/jobs")[1]["jobs"]), 1)
+
+    def test_quick_system_task_answers_with_result_and_ends(self):
+        os.makedirs(os.environ["BRAIN_SYSTEM_DIR"])
+        os.environ["BRAIN_SYSTEM_WAIT"] = "10"
+        os.environ["BRAIN_FOLLOWUP"] = "Başka bir şey var mı?"
+        cid = self.ask_system()
+        self.set_reply({"job": {"structured_output": {"summary_tr": "Parlaklığı yarıya indirdim."}}})
+
+        def run_worker():
+            conn = db.connect()
+            for _ in range(100):
+                if worker.process_one(conn):
+                    break
+                time.sleep(0.05)
+            conn.close()
+        t = threading.Thread(target=run_worker)
+        t.start()
+        _, out = self.req("POST", "/talk", {"text": "evet", "conversation_id": cid})
+        t.join()
+        self.assertEqual((out["reply"], out["kind"], out["end"]), ("Parlaklığı yarıya indirdim.", "end", True))
+        self.assertEqual(out["action"], "system_done")
+
+    def test_silence_ends(self):
+        st, out = self.req("POST", "/talk", {"text": "  "})
+        self.assertEqual((st, out["kind"], out["end"]), (200, "end", True))
+        self.assertEqual(self.calls(), [])
 
     def test_system_task_no_and_other(self):
         cid = self.ask_system()

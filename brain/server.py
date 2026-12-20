@@ -102,10 +102,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(err[0], {"error": err[1]})
         if path == "/talk":
             text = body.get("text")
-            if not isinstance(text, str) or not text.strip():
+            if not isinstance(text, str):
                 return self._send(400, {"error": "text required"})
             cid = body.get("conversation_id")
-            log.info("talk: %s", short(text))
+            log.info("talk: %s", short(text) or "(silence)")
             out = router.handle_talk(text.strip(), cid if isinstance(cid, str) else None)
             return self._send(200, out)
         m = re.fullmatch(r"/jobs/(\d+)/approve", path)

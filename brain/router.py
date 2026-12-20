@@ -2,6 +2,7 @@
 import json
 import logging
 import sys
+import time
 
 import claude_cli
 import config
@@ -15,7 +16,8 @@ ERROR_REPLY = "Bir sorun oldu, tekrar dener misin?"
 TIMEOUT_REPLY = "Üzgünüm, bu biraz uzun sürdü, tekrar dener misin?"
 UNKNOWN_PROJECT_REPLY = "Hangi projeyi kastettiğini anlayamadım, adını tekrar söyler misin?"
 CONFIRM_QUESTION = "Onaylıyor musun?"
-SYSTEM_START_REPLY = "Tamam, başlıyorum. Bitince iş ne durumda diye sorabilirsin."
+SYSTEM_START_REPLY = "Biraz uzun sürecek, arka planda devam ediyorum."
+SYSTEM_FAILED_REPLY = "Bu işi yapamadım, ayrıntısı bilgisayardaki kayıtta."
 SYSTEM_CANCEL_REPLY = "Tamam, yapmıyorum."
 KINDS = ("chat", "project_question", "project_task", "system_task")
 
@@ -90,8 +92,7 @@ def _answer_pending(text, conversation_id):
         yes = talkflow.confirm(text)
         if yes:
             jid = db.add_job(conn, config.SYSTEM_PROJECT, task)
-            return {"reply": SYSTEM_START_REPLY, "conversation_id": conversation_id, "kind": "system_start",
-                    "job_id": jid}
+            return _wait_system_job(conn, jid, conversation_id)
         if yes is False:
             return {"reply": SYSTEM_CANCEL_REPLY, "conversation_id": conversation_id, "kind": "system_cancel"}
         return None  # something else: the task is dropped and the sentence is handled as a new request
@@ -99,24 +100,44 @@ def _answer_pending(text, conversation_id):
         conn.close()
 
 
+def _wait_system_job(conn, jid, conversation_id):
+    """Wait a little for the worker: a quick task is answered with its result and ends the conversation."""
+    out = {"conversation_id": conversation_id, "job_id": jid}
+    deadline = time.monotonic() + config.system_wait()
+    while True:
+        job = db.get_job(conn, jid)
+        if job["status"] == "done":
+            # done: say the result and stop listening (kind "end" is what makes the phone Shortcut stop)
+            return {**out, "reply": job.get("summary") or "Tamam, yaptım.", "kind": "end", "action": "system_done",
+                    "end": True}
+        if job["status"] == "failed":
+            return {**out, "reply": SYSTEM_FAILED_REPLY, "kind": "system_failed"}
+        if time.monotonic() >= deadline:
+            return {**out, "reply": SYSTEM_START_REPLY, "kind": "system_start"}
+        time.sleep(0.5)
+
+
 def handle_talk(text, conversation_id=None):
     """Returns a dict: reply, conversation_id, kind, end, optional job_id."""
-    settled = _answer_pending(text, conversation_id)
-    if settled:
-        settled["end"] = False
-        return settled
-    quick = talkflow.classify(text)
-    if quick == "end":
+    if not text.strip():  # the phone heard nothing: the user has nothing more to say
         return {"reply": talkflow.END_REPLY, "conversation_id": conversation_id, "kind": "end", "end": True}
-    if quick == "yes":
-        return {"reply": talkflow.GO_ON_REPLY, "conversation_id": conversation_id, "kind": "go_on", "end": False}
-    if quick == "usage":
-        out = {"reply": usage.reply(), "conversation_id": conversation_id, "kind": "usage"}
-    elif quick in ("approve", "jobs"):
-        out = {"reply": _approve_latest() if quick == "approve" else _job_status(),
-               "conversation_id": conversation_id, "kind": quick}
-    else:
-        out = _handle(text, conversation_id)
+    out = _answer_pending(text, conversation_id)
+    if out and out.get("end"):
+        return out
+    if out is None:
+        quick = talkflow.classify(text)
+        if quick == "end":
+            return {"reply": talkflow.END_REPLY, "conversation_id": conversation_id, "kind": "end", "end": True}
+        if quick == "yes":
+            return {"reply": talkflow.GO_ON_REPLY, "conversation_id": conversation_id, "kind": "go_on",
+                    "end": False}
+        if quick == "usage":
+            out = {"reply": usage.reply(), "conversation_id": conversation_id, "kind": "usage"}
+        elif quick in ("approve", "jobs"):
+            out = {"reply": _approve_latest() if quick == "approve" else _job_status(),
+                   "conversation_id": conversation_id, "kind": quick}
+        else:
+            out = _handle(text, conversation_id)
     out["end"] = False
     f = config.followup()
     if f and out["kind"] != "error" and not out["reply"].rstrip().endswith("?"):

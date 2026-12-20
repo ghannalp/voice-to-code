@@ -78,12 +78,17 @@ def job_timeout():
 
 
 def poll_interval():
-    return float(os.environ.get("BRAIN_POLL", "5"))
+    return float(os.environ.get("BRAIN_POLL", "1"))
 
 
 CONVERSATION_TTL = 600  # seconds
 PENDING_TTL = 180  # a system task waits this long for a spoken "evet"
 SYSTEM_PROJECT = "(sistem)"  # jobs.project value for system tasks (never a folder name: has parentheses)
+
+
+def system_wait():
+    """Seconds the "evet" request waits for a system task, so a quick one is answered with its result."""
+    return float(os.environ.get("BRAIN_SYSTEM_WAIT", "45"))
 
 
 def system_dir():
