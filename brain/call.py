@@ -15,9 +15,11 @@ CALL_ALLOW (comma separated SIP users that may call in; default the target's use
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2).
 The password is read from its file and never logged.
 """
+import gc
 import logging
 import os
 import queue
+import signal
 import socket
 import sys
 import threading
@@ -285,13 +287,15 @@ def build_sip(models, on_idle=None):
             self.nbytes = voice.FRAME_SAMPLES * 2
 
         def onFrameRequested(self, frame):
-            data = self.phone.playback.read(self.nbytes)
+            phone = self.phone
+            data = phone.playback.read(self.nbytes) if phone is not None else b"\0" * self.nbytes
             frame.type = pj.PJMEDIA_FRAME_TYPE_AUDIO
             frame.buf = pj.ByteVector(data)
             frame.size = len(data)
 
         def onFrameReceived(self, frame):
-            conv = self.phone.conversation
+            phone = self.phone
+            conv = phone.conversation if phone is not None else None
             if conv is not None and frame.type == pj.PJMEDIA_FRAME_TYPE_AUDIO:
                 conv.frames.put(bytes(frame.buf))
 
@@ -339,6 +343,7 @@ def build_sip(models, on_idle=None):
             if who not in allow or self.phone.call is not None:
                 log.warning("rejecting incoming call from %s", ci.remoteUri)
                 op.statusCode = pj.PJSIP_SC_BUSY_HERE
+                self.phone.ended_calls.append(call)
                 call.hangup(op)
                 return
             log.info("answering call from %s", ci.remoteUri)
@@ -354,6 +359,7 @@ def build_sip(models, on_idle=None):
             self.playback = Playback()
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
+            self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
 
             self.ep = pj.Endpoint()
             self.ep.libCreate()
@@ -446,6 +452,8 @@ def build_sip(models, on_idle=None):
                 if conv.turns:
                     log.info("call turns: %s", conv.turns)
             self.playback.clear()
+            # keep the Python object alive: pjsua still uses it until this callback returns
+            self.ended_calls.append(call)
             self.call = None
             self.calls_done += 1
             if on_idle:
@@ -460,14 +468,34 @@ def build_sip(models, on_idle=None):
                         self.commands.get_nowait()()
                 except queue.Empty:
                     pass
+                if self.ended_calls and self.call is None:
+                    self.ended_calls.clear()  # safe here: no pjsua callback is running
 
         def close(self):
+            """Tear down in pjsua's order: calls, then the bridge port, then the account, then the library.
+            Python must not free a pjsua2 object after libDestroy() (the port's destructor asserts then)."""
+            if self.conversation is not None:
+                self.conversation.stop()
             self.hang_up_now()
-            end = time.monotonic() + 2
+            self.ep.hangupAllCalls()
+            end = time.monotonic() + 3
             while self.call is not None and time.monotonic() < end:
                 self.ep.libHandleEvents(20)
+            for _ in range(10):  # let the DISCONNECTED callback return before freeing the call
+                self.ep.libHandleEvents(20)
+            self.call = None
+            self.ended_calls.clear()
+            self.conversation = None
+            self.port.phone = None  # break reference cycles so the objects die now, not at exit
+            self.port = None
+            self.acc.phone = None
             self.acc.shutdown()
+            self.acc = None
+            gc.collect()
+            for _ in range(10):  # unregistration
+                self.ep.libHandleEvents(20)
             self.ep.libDestroy()
+            self.ep = None
 
     return Phone()
 
@@ -504,6 +532,10 @@ def listen_commands(phone, path):
     threading.Thread(target=serve, daemon=True, name="control").start()
 
 
+def _interrupt(*_):
+    raise KeyboardInterrupt  # systemd stop: leave the loop and close pjsua cleanly
+
+
 def main(argv):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -524,6 +556,7 @@ def main(argv):
             phone.loop(until=lambda: phone.calls_done > 0)
         elif cmd == "serve":
             listen_commands(phone, socket_path())
+            signal.signal(signal.SIGTERM, _interrupt)
             phone.loop()
         else:
             print(__doc__)
