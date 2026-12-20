@@ -9,8 +9,9 @@ Usage (inside the `ubuntu` distrobox, with the TTS venv's python):
   call.py dial [uri]       ask the running service to call (default CALL_TARGET)
   call.py once [uri]       one call without the service (load, call, exit when it ends)
 
-Config (env): CALL_USER (jessemd1), CALL_DOMAIN (sip.linphone.org), CALL_DISPLAY (Claude),
-CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (sip:jessemd@sip.linphone.org),
+Config (env, or KEY=VALUE lines in ~/.config/voice-to-code/call.env; account names stay out of the repo):
+CALL_USER (required), CALL_DOMAIN (sip.linphone.org), CALL_DISPLAY (Claude),
+CALL_PASS_FILE (~/.config/voice-to-code/sip-pass), CALL_TARGET (required, sip:user@domain),
 CALL_ALLOW (comma separated SIP users that may call in; default the target's user), CALL_STT_URL,
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2).
 The password is read from its file and never logged.
@@ -38,8 +39,33 @@ IDLE_BYE = "Sesini duyamadım, kapatıyorum. Görüşürüz."
 ERROR_REPLY = "Bir sorun oldu, tekrar söyler misin?"
 
 
-def env(name, default):
-    return os.environ.get(name, default)
+_FILE_CONF = None
+
+
+def _file_conf():
+    """KEY=VALUE pairs from CALL_ENV_FILE (default ~/.config/voice-to-code/call.env), read once."""
+    global _FILE_CONF
+    if _FILE_CONF is None:
+        _FILE_CONF = {}
+        path = os.path.expanduser(os.environ.get("CALL_ENV_FILE", "~/.config/voice-to-code/call.env"))
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        _FILE_CONF[k.strip()] = v.strip().strip('"')
+        except FileNotFoundError:
+            pass
+    return _FILE_CONF
+
+
+def env(name, default=None):
+    """Environment first, then call.env; a missing setting with no default is an error."""
+    value = os.environ.get(name) or _file_conf().get(name) or default
+    if value is None:
+        raise SystemExit(f"{name} is not set (environment or ~/.config/voice-to-code/call.env)")
+    return value
 
 
 # ---------------------------------------------------------------- playback buffer (shared with the media thread)
@@ -270,9 +296,9 @@ class Models:
 def build_sip(models, on_idle=None):
     import pjsua2 as pj
 
-    user = env("CALL_USER", "jessemd1")
+    user = env("CALL_USER")
     domain = env("CALL_DOMAIN", "sip.linphone.org")
-    target_user = env("CALL_TARGET", f"sip:jessemd@{domain}").split(":", 1)[1].split("@")[0]
+    target_user = env("CALL_TARGET").split(":", 1)[1].split("@")[0]
     allow = {u.strip() for u in env("CALL_ALLOW", target_user).split(",") if u.strip()}
     pass_file = os.path.expanduser(env("CALL_PASS_FILE", "~/.config/voice-to-code/sip-pass"))
     with open(pass_file, encoding="utf-8") as f:
@@ -514,7 +540,7 @@ def listen_commands(phone, path):
     srv.bind(path)
     os.chmod(path, 0o600)
     srv.listen(2)
-    target = env("CALL_TARGET", "sip:jessemd@sip.linphone.org")
+    target = env("CALL_TARGET")
 
     def serve():
         while True:
@@ -540,7 +566,7 @@ def main(argv):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cmd = argv[1] if len(argv) > 1 else "serve"
-    target = argv[2] if len(argv) > 2 else env("CALL_TARGET", "sip:jessemd@sip.linphone.org")
+    target = argv[2] if len(argv) > 2 else env("CALL_TARGET")
     if cmd == "dial":
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.connect(socket_path())
