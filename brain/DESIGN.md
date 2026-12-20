@@ -69,7 +69,7 @@ Worker (separate process/service, one job at a time, polls every 5 s):
    password literal) or the clone has no remote; then it stays `ready` and the spoken summary says why.
    Voice: "onayla" approves the latest `ready` job, "son iş ne durumda" speaks the latest job (no Claude call).
 5. `approved` jobs: `git push -u origin <branch>`; if `gh` is available, `gh pr create --fill`; status `pushed`.
-6. Notifications (phone call / Pushover) come in Phases 4-5: leave a `notify(job)` hook that only logs.
+6. Notifications: when a job ends, `worker.notify(job)` sends `notify <text>` to the voice-call socket. The Deck tells it in the call going on, or phones the user once; a missed or declined call is never retried, the reports wait and open the next call the user makes ("Seni aramıştım. …"). `BRAIN_CALL_ON_JOB=0` turns it off; `BRAIN_CALL_QUIET=23-8` would add quiet hours (off by default).
 
 ## System tasks (Deck outside the projects)
 The router's fourth kind, `system_task`, is for changes on the Deck itself (settings, files, programs). It is not run

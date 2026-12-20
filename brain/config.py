@@ -97,8 +97,8 @@ def call_on_job():
 
 
 def call_quiet_hours():
-    """(start, end) local hours with no calls, from BRAIN_CALL_QUIET="23-8"; empty value = never quiet."""
-    v = os.environ.get("BRAIN_CALL_QUIET", "23-8").strip()
+    """(start, end) local hours with no calls, from BRAIN_CALL_QUIET="23-8"; unset/empty (default) = call at any hour."""
+    v = os.environ.get("BRAIN_CALL_QUIET", "").strip()
     if not v:
         return None
     a, b = v.split("-", 1)

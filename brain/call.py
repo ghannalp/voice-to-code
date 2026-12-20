@@ -40,6 +40,7 @@ log = logging.getLogger("brain.call")
 
 GREETING = "Merhaba, dinliyorum."
 NOTIFY_TAIL = "Başka bir şey var mı?"
+MISSED_INTRO = "Seni aramıştım."
 FILLER = "Bir bakayım."
 IDLE_BYE = "Sesini duyamadım, kapatıyorum. Görüşürüz."
 ERROR_REPLY = "Bir sorun oldu, tekrar söyler misin?"
@@ -464,6 +465,40 @@ class Models:
 
 # ---------------------------------------------------------------- SIP (pjsua2)
 
+class Notices:
+    """Job reports for the user. Phone once; if that call is not answered (missed or declined), never call
+    again for them: keep every report until the user calls in, then open that call with why we called."""
+
+    def __init__(self):
+        self.dialed = []  # reports the outgoing call now ringing carries
+        self.missed = []  # reports waiting for the user to call back
+        self.called = False  # a call for the waiting reports already went unanswered
+
+    def add(self, busy):
+        """Called before keeping a new report (no conversation going on). True = dial now."""
+        return not busy and not self.missed and not self.dialed
+
+    def keep(self, text, dialing):
+        (self.dialed if dialing else self.missed).append(text)
+
+    def unanswered(self):
+        if self.dialed:
+            self.missed = self.dialed + self.missed
+            self.dialed = []
+            self.called = True
+
+    def connected(self):
+        """A call is up: the greeting carrying every report, or None when there is nothing to tell."""
+        if self.dialed:
+            parts = self.dialed + self.missed
+        elif self.missed:
+            parts = ([MISSED_INTRO] if self.called else []) + self.missed
+        else:
+            return None
+        self.dialed, self.missed, self.called = [], [], False
+        return " ".join(parts + [NOTIFY_TAIL])
+
+
 def build_sip(models, on_idle=None):
     import pjsua2 as pj
 
@@ -556,7 +591,7 @@ def build_sip(models, on_idle=None):
             self.playback = Playback()
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
-            self.greeting = None  # what the next outgoing call opens with (a job report), else GREETING
+            self.notices = Notices()  # job reports: one call, then wait for the user to call back
             self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
 
             self.ep = pj.Endpoint()
@@ -618,12 +653,11 @@ def build_sip(models, on_idle=None):
             log.info("codecs: %s", [(c.codecId, c.priority) for c in self.ep.codecEnum2() if c.priority])
 
         # -- called from the pjsua thread
-        def dial(self, uri, greeting=None):
+        def dial(self, uri):
             if self.call is not None:
                 log.warning("already in a call")
                 return
             log.info("dialing %s", uri)
-            self.greeting = greeting
             self.call = Call(self, self.acc)
             op = pj.CallOpParam(True)
             self.call.makeCall(uri, op)
@@ -642,22 +676,29 @@ def build_sip(models, on_idle=None):
             self.conversation = Conversation(queue.Queue(maxsize=3000), self.playback, self.models.stt,
                                              self.models.brain, self.models.tts,
                                              hangup=lambda: self.commands.put(self.hang_up_now),
-                                             greeting=self.greeting or GREETING,
+                                             greeting=self.notices.connected() or GREETING,
                                              detector=main_detector(), barge=barge_detector())
-            self.greeting = None
             self.conversation.start()
 
         def notify(self, text, uri):
             """A background job finished: tell the user in the call going on, or call them."""
             if self.conversation is not None:
                 self.conversation.announce(text)
-            elif self.call is None:
-                self.dial(uri, greeting=f"{text} {NOTIFY_TAIL}")
+                return
+            dial = self.notices.add(busy=self.call is not None)
+            self.notices.keep(text, dialing=dial or bool(self.notices.dialed))
+            if dial:
+                self.dial(uri)
             else:
-                log.warning("call is ringing, notification dropped: %s", text)
+                log.info("notification kept until the user calls: %s", text)
 
         def call_ended(self, call):
+            if call is not self.call:  # a rejected extra call: not ours to tear down
+                self.ended_calls.append(call)
+                return
             conv, self.conversation = self.conversation, None
+            if conv is None:
+                self.notices.unanswered()  # missed or declined: wait for the user to call back
             if conv is not None:
                 conv.stop()
                 if conv.turns:

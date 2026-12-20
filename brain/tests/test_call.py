@@ -352,3 +352,38 @@ class HoldTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoticesTests(unittest.TestCase):
+    def test_answered_call_carries_report(self):
+        n = call.Notices()
+        self.assertTrue(n.add(busy=False))
+        n.keep("İş bitti.", dialing=True)
+        self.assertEqual(n.connected(), "İş bitti. " + call.NOTIFY_TAIL)
+        self.assertIsNone(n.connected())
+
+    def test_unanswered_call_waits_for_callback(self):
+        n = call.Notices()
+        self.assertTrue(n.add(busy=False))
+        n.keep("Birinci iş bitti.", dialing=True)
+        n.unanswered()
+        # a second report: no new call, it waits too
+        self.assertFalse(n.add(busy=False))
+        n.keep("İkinci iş bitti.", dialing=False)
+        self.assertEqual(n.connected(), f"{call.MISSED_INTRO} Birinci iş bitti. İkinci iş bitti. {call.NOTIFY_TAIL}")
+        self.assertIsNone(n.connected())
+        self.assertTrue(n.add(busy=False))  # after the callback, the next report may call again
+
+    def test_report_while_our_call_rings(self):
+        n = call.Notices()
+        n.add(busy=False)
+        n.keep("A.", dialing=True)
+        self.assertFalse(n.add(busy=True))
+        n.keep("B.", dialing=bool(n.dialed))
+        self.assertEqual(n.connected(), "A. B. " + call.NOTIFY_TAIL)
+
+    def test_report_while_user_call_rings(self):
+        n = call.Notices()
+        self.assertFalse(n.add(busy=True))
+        n.keep("A.", dialing=False)
+        self.assertEqual(n.connected(), "A. " + call.NOTIFY_TAIL)  # we never called: no "Seni aramıştım"
