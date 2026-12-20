@@ -87,3 +87,18 @@ file so tests can assert flags (`--resume`, `--tools`, read-only tools for quest
 chat path, project_question path, project_task creates a job, conversation resume + 10-minute expiry,
 worker happy path on a temp git repo (clone, branch, commit, `ready`, original repo untouched), approve → push to
 a temp bare remote, timeout handling, bad JSON from claude.
+
+## Phone calls (Phase 5, `brain/call.py`, `brain/voice.py`)
+Runs in the `ubuntu` distrobox with the TTS venv's Python (EMA Lightning + pjsua2 2.18 built from source).
+- SIP: pjsua2, TCP to `sip.linphone.org`, SRTP mandatory (Linphone answers 488 otherwise), null sound device,
+  codecs opus (16 kHz mono) > G.722 > PCMU. Password read from `~/.config/voice-to-code/sip-pass`, never logged.
+- Audio: one `AudioMediaPort` (16 kHz, mono, 20 ms) on the conference bridge; caller frames → queue,
+  `Playback` buffer → caller.
+- Turn: energy VAD (`EndpointDetector`, 700 ms quiet ends an utterance) → whisper.cpp server
+  (`whisper-server.service`, 127.0.0.1:8178, large-v3-turbo q5_0, `-ac 768`, project-word prompt) →
+  `fix_transcript` → `router.handle_talk` (same path as POST /talk) → `pronounce.for_speech` → EMA stream →
+  `Playback`. "Bir bakayım." if the brain takes over 2.5 s. Incoming audio is ignored while speaking (no barge-in).
+  The call ends on the brain's `end` reply, or after 90 s without speech.
+- `call.py serve` (`voice-call.service`): stays registered, answers calls from `CALL_ALLOW` only, dials on
+  `call.py dial` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600). `call.py once`: one outgoing call.
+- Tests: `tests/test_call.py` (VAD, helpers, conversation flow with fake STT/brain/TTS).
