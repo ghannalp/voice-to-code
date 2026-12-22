@@ -153,7 +153,7 @@ def run_laptop_job(conn, job):
         proc = subprocess.run(argv, input=job["task"], capture_output=True, text=True, encoding="utf-8",
                               timeout=config.job_timeout())
     except subprocess.TimeoutExpired:
-        raise RuntimeError("laptop task timed out")
+        raise RuntimeError("laptop task timed out") from None
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write(f"$ {' '.join(argv)}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n")
     if proc.returncode == 255:  # ssh itself failed: the laptop is off, asleep or offline
@@ -162,7 +162,7 @@ def run_laptop_job(conn, job):
     try:
         data = json.loads(proc.stdout)
     except ValueError:
-        raise RuntimeError(f"bad output from laptop (exit {proc.returncode})")
+        raise RuntimeError(f"bad output from laptop (exit {proc.returncode})") from None
     if not isinstance(data, dict) or data.get("is_error"):
         raise RuntimeError(f"laptop claude failed: {proc.stdout[:300]!r}")
     s = claude_cli.structured(data) or {}

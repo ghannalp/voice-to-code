@@ -1,7 +1,6 @@
 """Turns one transcribed sentence into a spoken reply (and maybe a queued coding job)."""
 import json
 import logging
-import sys
 import time
 
 import claude_cli

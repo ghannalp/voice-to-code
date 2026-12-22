@@ -140,7 +140,7 @@ def run(args, cwd, timeout, prefix=(), log_path=None, early=False):
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             proc.communicate()
-            raise ClaudeTimeout(f"claude timed out after {timeout}s")
+            raise ClaudeTimeout(f"claude timed out after {timeout}s") from None
         except BaseException:  # e.g. SystemExit from SIGTERM handler
             _kill_group(proc)
             proc.wait()
@@ -152,7 +152,7 @@ def run(args, cwd, timeout, prefix=(), log_path=None, early=False):
     try:
         data = _parse(out)
     except (json.JSONDecodeError, ValueError):
-        raise ClaudeError(f"bad JSON from claude (exit {returncode}): {out[:300]!r} {err[:300]!r}")
+        raise ClaudeError(f"bad JSON from claude (exit {returncode}): {out[:300]!r} {err[:300]!r}") from None
     if not isinstance(data, dict):
         raise ClaudeError(f"unexpected JSON from claude: {out[:300]!r}")
     if data.get("is_error") or (returncode != 0 and data.get("subtype", "success") != "success"):

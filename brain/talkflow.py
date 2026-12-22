@@ -9,7 +9,7 @@ import re
 _END_WORDS = {
     "hayır", "hayir", "yok", "tamam", "tamamdır", "kapat", "kapatabilirsin", "bitti", "bitir", "yeter",
     "yeterli", "görüşürüz", "teşekkürler", "teşekkür", "ederim", "sağ", "sağol", "saol", "ol", "sağolasın",
-    "şimdilik", "bu", "kadar", "gerek", "yok", "hoşça", "kal", "kalsın", "iyi", "günler", "geceler",
+    "şimdilik", "bu", "kadar", "gerek", "hoşça", "kal", "kalsın", "iyi", "günler", "geceler",
     "akşamlar", "istemiyorum", "başka", "bir", "şey", "hiçbir", "ya", "değil", "o", "zaman", "çok", "peki",
     "okey", "ok", "eyvallah", "eyw",
 }
@@ -82,7 +82,7 @@ def classify(text):
 
 
 # After the user cut the Deck off mid-sentence: short "stop talking" phrases just mean "be quiet and listen".
-_HUSH_WORDS = {"dur", "sus", "yeter", "tamam", "tamamdır", "bekle", "bir", "dakika", "saniye", "anladım", "tamam",
+_HUSH_WORDS = {"dur", "sus", "yeter", "tamam", "tamamdır", "bekle", "bir", "dakika", "saniye", "anladım",
                "ok", "okey", "peki", "geç", "boşver", "boş", "ver", "kes", "hop", "lütfen", "bi"}
 _HUSH_ANCHORS = {"dur", "sus", "yeter", "bekle", "anladım", "tamam", "tamamdır", "geç", "boşver", "kes", "hop",
                  "dakika", "saniye", "peki"}
