@@ -20,15 +20,15 @@ curl -fsS -X PATCH -H "X-API-Key: $key" http://127.0.0.1:8384/rest/config/option
   -d "{\"listenAddresses\": [\"tcp://$my_ip:22000\"], \"urAccepted\": -1, \"crashReportingEnabled\": false}" >/dev/null
 
 # Peer, reachable only at its Tailscale address.
-st config devices list | grep -q "$peer_id" || \
+grep -q "$peer_id" <<<"$(st config devices list)" || \
   st config devices add --device-id "$peer_id" --name "$peer_name" --addresses "tcp://$peer_ip:22000"
 
 # Shared folder: same id on both sides. Deleted/overwritten files are kept 30 days in .stversions.
 mkdir -p "$folder"
-if ! st config folders list | grep -qx desktop-claude; then
+if ! grep -qx desktop-claude <<<"$(st config folders list)"; then
   st config folders add --id desktop-claude --label "Desktop/claude" --path "$folder"
 fi
-st config folders desktop-claude devices list | grep -q "$peer_id" || \
+grep -q "$peer_id" <<<"$(st config folders desktop-claude devices list)" || \
   st config folders desktop-claude devices add --device-id "$peer_id"
 st config folders desktop-claude versioning type set trashcan
 st config folders desktop-claude versioning params add cleanoutDays 30 2>/dev/null || true

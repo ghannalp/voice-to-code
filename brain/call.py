@@ -17,7 +17,8 @@ CALL_ALLOW (comma separated SIP users that may call in; default the target's use
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2),
 CALL_HOLD_MS (1500: wait for the rest of a sentence that trails off, 0 = off),
 CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (160), CALL_BARGE_MAX_FLOOR (= level),
-CALL_SILENCE_MS (end of utterance after this much quiet, 700).
+CALL_SILENCE_MS (end of utterance after this much quiet, 700),
+CALL_FILLER_MS (800: a short "Bakayım." when the brain has not answered by then, 0 = off).
 The password is read from its file and never logged.
 """
 import gc
@@ -41,7 +42,7 @@ log = logging.getLogger("brain.call")
 GREETING = "Merhaba, dinliyorum."
 NOTIFY_TAIL = "Başka bir şey var mı?"
 MISSED_INTRO = "Seni aramıştım."
-FILLER = "Bir bakayım."
+FILLERS = ("Bakayım.", "Bir saniye.", "Hemen bakıyorum.", "Şimdi bakıyorum.")  # said in turn, not one over and over
 IDLE_BYE = "Sesini duyamadım, kapatıyorum. Görüşürüz."
 ERROR_REPLY = "Bir sorun oldu, tekrar söyler misin?"
 
@@ -198,7 +199,7 @@ class Conversation(threading.Thread):
     """
 
     def __init__(self, frames, playback, stt, brain, tts, hangup, greeting=GREETING, idle_timeout=90.0,
-                 filler_after=2.5, detector=None, barge=None, hold_s=None):
+                 filler_after=None, detector=None, barge=None, hold_s=None):
         super().__init__(daemon=True, name="conversation")
         self.frames = frames
         self.playback = playback
@@ -209,7 +210,9 @@ class Conversation(threading.Thread):
         self.hangup = hangup
         self.greeting = greeting
         self.idle_timeout = idle_timeout
-        self.filler_after = filler_after
+        self.filler_after = float(env("CALL_FILLER_MS", "800")) / 1000 if filler_after is None else filler_after
+        self.fillers_said = 0
+        self.heard_levels = []  # line levels since the last turn, logged at hang-up
         self.detector = detector or voice.EndpointDetector()
         self.barge = barge
         self.barged = False  # the current utterance cut the Deck off
@@ -290,6 +293,7 @@ class Conversation(threading.Thread):
                     self._say_and_hang_up(IDLE_BYE)
                     return
                 continue
+            self.heard_levels.append(voice.rms(frame))
             ev = self.detector.push(frame)
             if ev == "start":
                 last_activity = time.monotonic()
@@ -308,6 +312,11 @@ class Conversation(threading.Thread):
     def _last_words(self):
         """The user said "evet / onaylıyorum" and hung up before the pause that ends an utterance: still pass on
         a yes or no, so the job they confirmed runs. Anything else said at hang-up is dropped."""
+        lv = sorted(self.heard_levels[-1500:])  # the user's line since the last turn, Deck quiet
+        if lv:
+            log.info("line at hang-up: %s", {"frames": len(lv), "p50": int(lv[len(lv) // 2]),
+                                             "p90": int(lv[int(len(lv) * 0.9)]), "max": int(lv[-1]),
+                                             "in_speech": self.detector.in_speech})
         d = self.detector
         if not d.in_speech or d.speech_frames < d.min_speech:
             return
@@ -359,6 +368,7 @@ class Conversation(threading.Thread):
     def _turn(self, pcm, barged=False):
         """One user utterance. Returns True when the call should end."""
         t_end = time.monotonic()
+        self.heard_levels = []
         t = {"speech_s": round(len(pcm or b"") / 2 / voice.RATE, 2)}
         if barged:
             t["barged"] = True
@@ -367,7 +377,10 @@ class Conversation(threading.Thread):
             t = {"speech_s": 0, "held": True, "stt_ms": 0}
         else:
             try:
-                text = voice.fix_transcript(self.stt(pcm))
+                raw = self.stt(pcm)
+                text = voice.fix_transcript(raw)
+                if text != raw.strip():
+                    log.info("corrected: %r -> %r", raw.strip(), text)
             except Exception:
                 log.exception("stt failed")
                 self.speak(ERROR_REPLY)
@@ -428,7 +441,9 @@ class Conversation(threading.Thread):
 
         threading.Thread(target=work, daemon=True, name="brain").start()
         if self.filler_after and not done.wait(self.filler_after):
-            self.speak(FILLER)
+            log.info("filler after %.1f s", self.filler_after)
+            self.speak(FILLERS[self.fillers_said % len(FILLERS)])
+            self.fillers_said += 1
         while not done.wait(0.1):
             if self.stopped.is_set():
                 return None
@@ -473,7 +488,8 @@ class Models:
         log.info("EMA loaded in %.1f s", time.monotonic() - t)
         self.router = router
         self.stt_url = env("CALL_STT_URL", "http://127.0.0.1:8178/inference")
-        self.prompt = voice.stt_prompt(router.list_projects())
+        self.projects = router.list_projects()
+        self.prompt = voice.stt_prompt(self.projects)
 
     def tts(self, sentence):
         np = self.np
@@ -481,7 +497,7 @@ class Models:
             yield (np.clip(chunk, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
     def stt(self, pcm):
-        return voice.transcribe(pcm, self.stt_url, prompt=self.prompt)
+        return voice.snap_projects(voice.transcribe(pcm, self.stt_url, prompt=self.prompt), self.projects)
 
     def brain(self, text, conversation_id):
         return self.router.handle_talk(text, conversation_id)

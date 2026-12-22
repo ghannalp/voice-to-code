@@ -77,6 +77,31 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(voice.fix_transcript("voyage to code ne durumda"), "Voice to code ne durumda")
         self.assertEqual(voice.fix_transcript("kitaplık"), "kitaplık")  # whole words only
 
+    def test_whisper_loops_are_cut_but_doubled_words_stay(self):
+        looped = ("Hayır, voice-to-code proje dosyasının içerisindeki handoff.md dosyasının içerisindeki handoff.md "
+                  "dosyasının içerisindeki handoff.md dosyası.")
+        self.assertEqual(voice.fix_transcript(looped), "Hayır, voice-to-code proje dosyasının içerisindeki handoff.md dosyası.")
+        for text in ("çok çok güzel oldu", "yavaş yavaş anlat", "Bir şey sorayım"):
+            self.assertEqual(voice.fix_transcript(text), text)
+
+    def test_short_commands_snap_to_known_words(self):
+        self.assertEqual(voice.fix_transcript("Duz."), "Dur.")
+        self.assertEqual(voice.fix_transcript("Evat"), "Evet.")
+        self.assertEqual(voice.fix_transcript("Hayir."), "Hayır.")
+        self.assertEqual(voice.fix_transcript("Evet."), "Evet.")  # already right: untouched
+        for text in ("Ankara", "Var", "Ev", "Bu ne?", "Kapat lütfen", "evet 5", "Proje ne durumda?"):
+            self.assertEqual(voice.fix_transcript(text), text)
+
+    def test_project_names_snap_to_folder_names(self):
+        projects = ["fotocut", "berber-siteleri", "berber-ab", "ilan_otomasyon", "voice-to-code", "phy_labs"]
+        snap = lambda t: voice.snap_projects(t, projects)
+        self.assertEqual(snap("foto cat ne durumda"), "fotocut ne durumda")
+        self.assertEqual(snap("berber siteleri projesine bak"), "berber-siteleri projesine bak")
+        self.assertEqual(snap("berber ab de ne var"), "berber-ab de ne var")
+        self.assertEqual(snap("Bugün hava nasıl, ilan otomasyon"), "Bugün hava nasıl, ilan_otomasyon")
+        for text in ("Bir şey sorayım", "Ankara'nın nüfusu kaç", "fizik labı", ""):
+            self.assertEqual(snap(text), text)
+
     def test_noise(self):
         self.assertTrue(voice.is_noise(""))
         self.assertTrue(voice.is_noise(" Altyazı M.K. "))
@@ -124,7 +149,7 @@ class FakeLine:
 
 
 class ConversationTests(unittest.TestCase):
-    def make(self, replies, heard=("Proje ne durumda?",), **kw):
+    def make(self, replies, heard=("Proje ne durumda?",), brain_delay=0.0, **kw):
         frames = queue.Queue()
         pb = call.Playback()
         line = FakeLine(pb)
@@ -139,12 +164,14 @@ class ConversationTests(unittest.TestCase):
 
         def brain(text, cid):
             asked.append((text, cid))
+            time.sleep(brain_delay)
             return replies.pop(0)
 
         def tts(sentence):
             yield sentence.encode("utf-8") + b"|"
 
-        conv = call.Conversation(frames, pb, stt, brain, tts, hangup=hung.set, filler_after=0, **kw)
+        kw.setdefault("filler_after", 0)
+        conv = call.Conversation(frames, pb, stt, brain, tts, hangup=hung.set, **kw)
         self.line = line
         return conv, frames, line, asked, hung
 
@@ -179,6 +206,41 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(asked, [("Proje ne durumda?", None), ("Hayır teşekkürler", "c1")])
         self.assertEqual(len(conv.turns), 2)
         self.assertIn("first_audio_ms", conv.turns[0])
+
+    def test_slow_brain_gets_a_filler_that_changes_each_time(self):
+        conv, frames, line, asked, hung = self.make(
+            [{"reply": "Bir.", "conversation_id": "c1", "kind": "chat"},
+             {"reply": "İki.", "conversation_id": "c1", "kind": "chat"}],
+            heard=("Soru bir", "Soru iki"), brain_delay=0.3, filler_after=0.05)
+        conv.start()
+        for n in (1, 2):
+            self.speak_into(conv, frames)
+            deadline = time.monotonic() + 5
+            while len(conv.turns) < n and time.monotonic() < deadline:
+                time.sleep(0.02)
+        deadline = time.monotonic() + 5
+        while conv.speaking() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        conv.stop()
+        conv.join(2)
+        played = bytes(line.played).decode("utf-8")
+        self.assertIn(call.FILLERS[0] + "|Bir.|", played)
+        self.assertIn(call.FILLERS[1] + "|İki.|", played)
+
+    def test_fast_brain_gets_no_filler(self):
+        conv, frames, line, asked, hung = self.make([{"reply": "Tamam.", "conversation_id": "c1", "kind": "chat"}],
+                                                    heard=("Selam",), filler_after=0.5)
+        conv.start()
+        self.speak_into(conv, frames)
+        deadline = time.monotonic() + 5
+        while not conv.turns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        conv.stop()
+        conv.join(2)
+        played = bytes(line.played).decode("utf-8")
+        self.assertIn("Tamam.|", played)
+        self.assertFalse(any(f in played for f in call.FILLERS), played)
 
     def test_noise_transcript_is_ignored(self):
         conv, frames, line, asked, hung = self.make([], heard=("",))
