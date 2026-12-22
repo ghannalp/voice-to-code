@@ -284,7 +284,7 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("kapatıyorum", bytes(line.played).decode("utf-8"))
 
 
-class BargeInTests(unittest.TestCase):
+class TalkOverCase(unittest.TestCase):
     """The Deck talks for ~6 s (3 sentences of 2 s, played in real time); the caller speaks over it."""
 
     LONG = "Birinci cümle. İkinci cümle. Üçüncü cümle."
@@ -322,6 +322,53 @@ class BargeInTests(unittest.TestCase):
             time.sleep(0.02)
         return cond()
 
+class AnswerOverQuestionTests(TalkOverCase):
+    """A yes or no said while the Deck is still asking for approval."""
+
+    ASK = {"reply": TalkOverCase.LONG, "conversation_id": "c1", "kind": "system_task", "confirm": True}
+
+    def answer_over_the_question(self, said, amp):
+        conv, frames, line, asked = self.make(heard=("Parlaklığı düşür", said), replies=[dict(self.ASK)])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))  # the question is being spoken
+        self.say(frames, amp=amp)
+        return conv, line, asked
+
+    def test_yes_over_the_question_is_an_answer_not_a_hush(self):
+        for said in ("Evet", "Onaylıyorum."):
+            with self.subTest(said):
+                conv, line, asked = self.answer_over_the_question(said, 5000)
+                self.assertTrue(self.wait_for(lambda asked=asked: len(asked) == 2), asked)
+                self.assertEqual(asked[1], said)
+
+    def test_quiet_yes_over_the_question_is_heard(self):
+        conv, line, asked = self.answer_over_the_question("Onaylıyorum.", 450)  # below the barge-in level
+        self.assertTrue(self.wait_for(lambda: len(asked) == 2), asked)
+        self.assertEqual(asked[1], "Onaylıyorum.")
+        self.assertLess(len(line.played), 3 * voice.RATE * 2 * 2 * 0.8)  # and the question was cut short
+
+    def test_quiet_noise_over_the_question_changes_nothing(self):
+        conv, line, asked = self.answer_over_the_question("Onaylıyor musun?", 450)  # the Deck's own echo
+        self.assertTrue(self.wait_for(lambda: not conv.speaking(), timeout=10))
+        self.assertEqual(len(asked), 1)
+        self.assertGreater(len(line.played), 3 * voice.RATE * 2 * 2 * 0.95)
+        self.assertTrue(conv.confirming)  # still waiting for the answer
+
+    def test_quiet_yes_that_runs_past_the_end_of_the_question(self):
+        conv, frames, line, asked = self.make(heard=("Parlaklığı düşür", "Evet"), replies=[dict(self.ASK)])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 5.6 * voice.RATE * 2))
+        for f in silence(3, 5) + tone(450, 6):  # starts while the Deck speaks ...
+            frames.put(f)
+        self.assertTrue(self.wait_for(lambda: not conv.speaking()))
+        for f in tone(450, 20) + silence(45, 5):  # ... and ends after it
+            frames.put(f)
+        self.assertTrue(self.wait_for(lambda: len(asked) == 2), asked)
+
+
+class BargeInTests(TalkOverCase):
     def test_speech_cuts_the_reply_and_becomes_the_next_turn(self):
         conv, frames, line, asked = self.make(
             heard=("Uzun anlat", "Peki hava nasıl"),

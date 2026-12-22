@@ -107,6 +107,8 @@ class EndpointDetector:
         self.frames = list(other.frames)
         self.in_speech = True
         self.speech_frames = max(other.speech_frames, other.loud_run)
+        if other.noise is not None:  # ours may still be raised by the start of the user's last sentence
+            self.noise = other.noise if self.noise is None else min(self.noise, other.noise)
         other.reset()
 
     def take(self):

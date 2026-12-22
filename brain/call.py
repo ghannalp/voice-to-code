@@ -17,6 +17,7 @@ CALL_ALLOW (comma separated SIP users that may call in; default the target's use
 CALL_SOCKET ($XDG_RUNTIME_DIR/voice-call.sock), CALL_PJ_LOG (pjsip log level, default 2),
 CALL_HOLD_MS (1500: wait for the rest of a sentence that trails off, 0 = off),
 CALL_BARGE (1 = barge-in on, 0 = off), CALL_BARGE_LEVEL (600), CALL_BARGE_RATIO (4), CALL_BARGE_MS (160), CALL_BARGE_MAX_FLOOR (= level),
+CALL_ANSWER_LEVEL (150: how quiet a yes/no said over "Onaylıyor musun?" may be),
 CALL_SILENCE_MS (end of utterance after this much quiet, 700),
 CALL_FILLER_MS (800: a short "Bakayım." when the brain has not answered by then, 0 = off).
 The password is read from its file and never logged.
@@ -216,6 +217,8 @@ class Conversation(threading.Thread):
         self.detector = detector or voice.EndpointDetector()
         self.barge = barge
         self.barged = False  # the current utterance cut the Deck off
+        self.confirming = False  # the last reply asked "Onaylıyor musun?"
+        self.soft = answer_detector()  # hears a quiet yes/no said over that question
         self.stopped = threading.Event()
         self.conversation_id = None
         self.turns = []  # per turn timings, for the report
@@ -267,6 +270,9 @@ class Conversation(threading.Thread):
             if speaking != was_speaking:
                 if self.barge is not None:
                     self.barge.reset()  # keeps its noise floor
+                if not speaking and self.confirming and self.soft.in_speech:
+                    self.detector.adopt(self.soft)  # began over the end of the question: let it finish
+                self.soft.reset()
                 if not speaking and levels:
                     self._log_echo(levels)
                     levels = []
@@ -280,6 +286,10 @@ class Conversation(threading.Thread):
                         self._barge_in(levels)
                         levels = []
                         was_speaking = False
+                        continue
+                if frame is not None and self.confirming and self.soft.push(frame) == "end":
+                    if self._quiet_answer(self.soft.take()):
+                        return
                 continue
             if (self.held is not None and not self.detector.in_speech
                     and time.monotonic() - self.held_at > self.hold_s):
@@ -309,6 +319,21 @@ class Conversation(threading.Thread):
                 self._end_barge()
         self._last_words()
 
+    def _quiet_answer(self, pcm):
+        """Something was said over "Onaylıyor musun?", too quietly to cut the Deck off. Only a clear yes or no counts
+        (anything else may be echo). Returns True when the call should end."""
+        try:
+            text = voice.fix_transcript(self.stt(pcm))
+        except Exception:
+            log.exception("stt failed (quiet answer)")
+            return False
+        if talkflow.confirm(text) is None:
+            log.info("said over the question, dropped: %r", text)
+            return False
+        log.info("quiet answer over the question")
+        self.speaker.cut()
+        return self._turn(pcm, barged=True, said=text)
+
     def _last_words(self):
         """The user said "evet / onaylıyorum" and hung up before the pause that ends an utterance: still pass on
         a yes or no, so the job they confirmed runs. Anything else said at hang-up is dropped."""
@@ -317,7 +342,7 @@ class Conversation(threading.Thread):
             log.info("line at hang-up: %s", {"frames": len(lv), "p50": int(lv[len(lv) // 2]),
                                              "p90": int(lv[int(len(lv) * 0.9)]), "max": int(lv[-1]),
                                              "in_speech": self.detector.in_speech})
-        d = self.detector
+        d = self.soft if self.confirming and self.soft.in_speech else self.detector
         if not d.in_speech or d.speech_frames < d.min_speech:
             return
         pcm = d.take()
@@ -365,10 +390,11 @@ class Conversation(threading.Thread):
         except queue.Empty:
             pass
 
-    def _turn(self, pcm, barged=False):
-        """One user utterance. Returns True when the call should end."""
+    def _turn(self, pcm, barged=False, said=None):
+        """One user utterance (`said`: its text, when already known). Returns True when the call should end."""
         t_end = time.monotonic()
         self.heard_levels = []
+        confirming, self.confirming = self.confirming, False
         t = {"speech_s": round(len(pcm or b"") / 2 / voice.RATE, 2)}
         if barged:
             t["barged"] = True
@@ -377,7 +403,7 @@ class Conversation(threading.Thread):
             t = {"speech_s": 0, "held": True, "stt_ms": 0}
         else:
             try:
-                raw = self.stt(pcm)
+                raw = said if said is not None else self.stt(pcm)
                 text = voice.fix_transcript(raw)
                 if text != raw.strip():
                     log.info("corrected: %r -> %r", raw.strip(), text)
@@ -388,9 +414,12 @@ class Conversation(threading.Thread):
             t["stt_ms"] = int((time.monotonic() - t_end) * 1000)
             if voice.is_noise(text):
                 log.info("ignored (noise/empty): %r", text)
+                self.confirming = confirming
                 return False
             log.info("heard: %s", text)
-            if barged and self.held is None and talkflow.is_cut_off(text, t["speech_s"]):
+            answers = confirming and talkflow.confirm(text) is not None  # "evet" over the question is not a "hush"
+            if barged and self.held is None and not answers and talkflow.is_cut_off(text, t["speech_s"]):
+                self.confirming = confirming  # the question still stands
                 self.speak(talkflow.HUSH_REPLY)
                 self.turns.append(t)
                 return False
@@ -406,6 +435,7 @@ class Conversation(threading.Thread):
         if out and out.get("conversation_id"):
             self.conversation_id = out["conversation_id"]
         log.info("reply (%s): %s", (out or {}).get("kind"), reply)
+        self.confirming = bool(out and out.get("confirm"))
         self._flush_frames()  # what was heard while thinking is stale; from here on we listen for barge-in
         self.playback.first_pull = None
         t_tts = time.monotonic()
@@ -464,6 +494,15 @@ def barge_detector():
     return voice.EndpointDetector(min_level=level, max_noise=float(env("CALL_BARGE_MAX_FLOOR", str(level))),
                                   ratio=float(env("CALL_BARGE_RATIO", "4")),
                                   start_frames=max(1, ms // voice.FRAME_MS),
+                                  silence_ms=int(env("CALL_SILENCE_MS", "700")))
+
+
+def answer_detector():
+    """Listens for "evet / hayır" while the Deck asks for approval. Lower than the barge-in level: what it hears is
+    only used when it turns out to be a yes or a no, so echo cannot cut the Deck off. (Measured on a real call: echo
+    stays under 30, a lost "onaylıyorum" peaked at 595, just below the barge-in level.)"""
+    level = float(env("CALL_ANSWER_LEVEL", "150"))
+    return voice.EndpointDetector(min_level=level, max_noise=level, ratio=4, min_speech_ms=200,
                                   silence_ms=int(env("CALL_SILENCE_MS", "700")))
 
 
