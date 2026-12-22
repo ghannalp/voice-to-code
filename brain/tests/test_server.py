@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import socket
 import threading
 import time
 
@@ -35,6 +36,52 @@ class ServerTests(helpers.BrainCase):
         data = json.loads(r.read().decode())
         c.close()
         return r.status, data
+
+    def test_listens_on_an_address_that_is_not_there_yet(self):
+        srv = server.make_server(("192.0.2.1", 0))  # TEST-NET-1: like Tailscale's address right after boot
+        srv.server_close()
+
+    def call_service(self, answer):
+        """A stand-in for the voice-call control socket; returns the lines it was sent."""
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(os.environ["CALL_SOCKET"])
+        srv.listen(1)
+        srv.settimeout(5)
+        self.addCleanup(srv.close)
+        got = []
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                got.append(conn.recv(4096).decode("utf-8"))
+                conn.sendall(answer)
+
+        threading.Thread(target=serve, daemon=True).start()
+        return got
+
+    def test_call_me(self):
+        got = self.call_service(b"ok\n")
+        # the phone sends its token in the body; a number in the request is ignored
+        st, out = self.req("POST", "/call", {"token": self.token, "uri": "sip:someone@else.example"}, token=None)
+        self.assertEqual((st, out["ok"]), (200, True))
+        self.assertEqual(got, ["dial\n"])
+
+    def test_call_me_while_in_a_call(self):
+        self.call_service(b"busy\n")
+        self.assertEqual(self.req("POST", "/call", {})[0], 409)
+
+    def test_call_me_without_the_call_service(self):
+        self.assertEqual(self.req("POST", "/call", {})[0], 503)
+
+    def test_call_me_needs_the_token(self):
+        got = self.call_service(b"ok\n")
+        self.assertEqual(self.req("POST", "/call", {}, token=None)[0], 401)
+        self.assertEqual(self.req("POST", "/call", {"token": "wrong"}, token=None)[0], 401)
+        self.assertEqual(self.req("GET", "/call")[0], 404)
+        self.assertEqual(got, [])
 
     def test_health_open(self):
         self.assertEqual(self.req("GET", "/health", token=None), (200, {"ok": True}))

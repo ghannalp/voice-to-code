@@ -20,6 +20,7 @@ Bad/missing token → 401. Body limit 64 KiB. JSON in/out, UTF-8.
 |---|---|---|---|
 | GET | `/health` | – | `{"ok": true}` |
 | POST | `/talk` | `{"text": str, "conversation_id": str?}` | `{"reply": str, "conversation_id": str, "kind": str, "job_id": int?}` |
+| POST | `/call` | – | `{"ok": true, "reply": str}`: the server phones the user (`CALL_TARGET` only, the request cannot name a number); 409 during a call, 503 if `voice-call` is down |
 | GET | `/jobs` | – | `{"jobs": [job...]}` (latest 20) |
 | GET | `/jobs/<id>` | – | job |
 | POST | `/jobs/<id>/approve` | – | marks a `ready` job `approved` (push + PR is done by the worker) |
@@ -50,7 +51,7 @@ branch, summary, log_path, error)`.
 Status flow: `queued → running → ready` (committed locally, waiting for the user's OK) `→ approved → pushed`;
 or `failed`. Never push without approval (public repos; the user approves every push).
 
-Worker (separate process/service, one job at a time, polls every 5 s):
+Worker (separate process/service, one job at a time, polls every 0.4 s, `BRAIN_POLL`):
 1. Wraps the whole job in `run-heavy` (waits while a game is running; lowest priority). Command from
    `BRAIN_RUN_HEAVY` (default `run-heavy`; empty = no wrapper, for tests).
 2. Work happens **outside the synced folder**: `git clone <project path> BRAIN_WORK/<project>-<id>`
@@ -87,11 +88,12 @@ brain/
   DESIGN.md  server.py  router.py  db.py  worker.py  claude_cli.py  config.py
   prompts/router.md  prompts/project_question.md  prompts/job.md
   systemd/brain.service  systemd/brain-worker.service   (run via `distrobox enter ubuntu -- python3 ...`)
+  systemd/voice-container.service   (starts the container once, before the services that run in it)
   tests/fake_claude.py  tests/test_*.py
 ```
 `claude_cli.py` is the only module that runs `claude`: builds argv, runs with timeout, parses JSON.
 
-## Tests (`python3 -m unittest discover brain/tests`)
+## Tests (`python3 brain/tests/run_parallel.py`: one process per test class; `python3 -m unittest discover brain/tests` runs them one by one)
 `fake_claude.py` reads env `FAKE_CLAUDE_REPLY` (a JSON file) and echoes CLI-style JSON; it records its argv to a
 file so tests can assert flags (`--resume`, `--tools`, read-only tools for questions). Cover: auth (401/200),
 chat path, project_question path, project_task creates a job, conversation resume + 10-minute expiry,
@@ -108,9 +110,12 @@ Runs in the `ubuntu` distrobox with the TTS venv's Python (EMA Lightning + pjsua
   (`whisper-server.service`, 127.0.0.1:8178, large-v3-turbo q5_0, `-ac 768`, project-word prompt) →
   `fix_transcript` → `router.handle_talk` (same path as POST /talk) → `pronounce.for_speech` → EMA stream →
   `Playback`. A short varied filler ("Bir bakayım." etc.) if the answer takes over 0.8 s (`CALL_FILLER_MS`). While the Deck speaks a stricter detector (CALL_BARGE_*) listens; sustained speech cuts the reply (barge-in) and becomes the next turn; a short "dur/sus/tamam" after a cut just means "listen". Incoming levels while speaking are logged to tune echo.
+- Approval: while the Deck asks "Onaylıyor musun?" a more sensitive detector (`CALL_ANSWER_LEVEL`, 150) also listens,
+  because a normal "onaylıyorum" said over the question can stay below the barge-in level. What it hears counts only if
+  it is a clear yes or no (`talkflow.confirm`); the Deck's own question never is, so echo cannot approve anything.
   The call ends on the brain's `end` reply, or after 90 s without speech.
 - `call.py serve` (`voice-call.service`): stays registered, answers calls from `CALL_ALLOW` only, dials on
-  `call.py dial` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600). `call.py once`: one outgoing call.
+  `call.py dial` or `POST /call` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600; client: `callctl.py`). `call.py once`: one outgoing call.
 - Tests: `tests/test_call.py` (VAD, helpers, conversation flow with fake STT/brain/TTS).
 
 ## Laptop tasks

@@ -3,7 +3,9 @@ import array
 import math
 import os
 import queue
+import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +13,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import call  # noqa: E402
+import callctl  # noqa: E402
 import voice  # noqa: E402
 
 N = voice.FRAME_SAMPLES
@@ -284,7 +287,7 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("kapatıyorum", bytes(line.played).decode("utf-8"))
 
 
-class BargeInTests(unittest.TestCase):
+class TalkOverCase(unittest.TestCase):
     """The Deck talks for ~6 s (3 sentences of 2 s, played in real time); the caller speaks over it."""
 
     LONG = "Birinci cümle. İkinci cümle. Üçüncü cümle."
@@ -322,6 +325,53 @@ class BargeInTests(unittest.TestCase):
             time.sleep(0.02)
         return cond()
 
+class AnswerOverQuestionTests(TalkOverCase):
+    """A yes or no said while the Deck is still asking for approval."""
+
+    ASK = {"reply": TalkOverCase.LONG, "conversation_id": "c1", "kind": "system_task", "confirm": True}
+
+    def answer_over_the_question(self, said, amp):
+        conv, frames, line, asked = self.make(heard=("Parlaklığı düşür", said), replies=[dict(self.ASK)])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 16000))  # the question is being spoken
+        self.say(frames, amp=amp)
+        return conv, line, asked
+
+    def test_yes_over_the_question_is_an_answer_not_a_hush(self):
+        for said in ("Evet", "Onaylıyorum."):
+            with self.subTest(said):
+                conv, line, asked = self.answer_over_the_question(said, 5000)
+                self.assertTrue(self.wait_for(lambda asked=asked: len(asked) == 2), asked)
+                self.assertEqual(asked[1], said)
+
+    def test_quiet_yes_over_the_question_is_heard(self):
+        conv, line, asked = self.answer_over_the_question("Onaylıyorum.", 450)  # below the barge-in level
+        self.assertTrue(self.wait_for(lambda: len(asked) == 2), asked)
+        self.assertEqual(asked[1], "Onaylıyorum.")
+        self.assertLess(len(line.played), 3 * voice.RATE * 2 * 2 * 0.8)  # and the question was cut short
+
+    def test_quiet_noise_over_the_question_changes_nothing(self):
+        conv, line, asked = self.answer_over_the_question("Onaylıyor musun?", 450)  # the Deck's own echo
+        self.assertTrue(self.wait_for(lambda: not conv.speaking(), timeout=10))
+        self.assertEqual(len(asked), 1)
+        self.assertGreater(len(line.played), 3 * voice.RATE * 2 * 2 * 0.95)
+        self.assertTrue(conv.confirming)  # still waiting for the answer
+
+    def test_quiet_yes_that_runs_past_the_end_of_the_question(self):
+        conv, frames, line, asked = self.make(heard=("Parlaklığı düşür", "Evet"), replies=[dict(self.ASK)])
+        conv.start()
+        self.say(frames)
+        self.assertTrue(self.wait_for(lambda: len(line.played) > 5.6 * voice.RATE * 2))
+        for f in silence(3, 5) + tone(450, 6):  # starts while the Deck speaks ...
+            frames.put(f)
+        self.assertTrue(self.wait_for(lambda: not conv.speaking()))
+        for f in tone(450, 20) + silence(45, 5):  # ... and ends after it
+            frames.put(f)
+        self.assertTrue(self.wait_for(lambda: len(asked) == 2), asked)
+
+
+class BargeInTests(TalkOverCase):
     def test_speech_cuts_the_reply_and_becomes_the_next_turn(self):
         conv, frames, line, asked = self.make(
             heard=("Uzun anlat", "Peki hava nasıl"),
@@ -527,3 +577,117 @@ class NetWatchTests(unittest.TestCase):
     def test_route_ip_returns_text_or_none(self):
         ip = call.route_ip()
         self.assertTrue(ip is None or ip.count(".") == 3)
+
+
+class RegWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.t = 0.0
+        self.reg = call.RegWatch(again=5, failed=20, silent=660, clock=lambda: self.t)
+
+    def after(self, secs, online=True):
+        self.t += secs
+        return self.reg.check(online)
+
+    def test_renewed_registration_is_quiet(self):
+        for _ in range(10):
+            self.assertIsNone(self.after(295))
+            self.reg.result(True)
+
+    def test_one_failure_is_enough(self):
+        self.reg.result(False)
+        self.assertIsNone(self.after(4))
+        self.assertEqual(self.after(1), "rebuild")
+        self.assertIsNone(self.after(1))  # only once
+        self.assertEqual(self.after(14), "restart")
+
+    def test_failing_again_does_not_push_the_restart_back(self):
+        self.reg.result(False)
+        self.assertEqual(self.after(15), "rebuild")
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "restart")
+
+    def test_recovery_ends_the_failure(self):
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "rebuild")
+        self.reg.result(True)
+        self.assertIsNone(self.after(30))
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "rebuild")  # a later failure gets its own new try
+
+    def test_no_answer_at_all(self):
+        self.assertIsNone(self.after(659))
+        self.assertEqual(self.after(1), "restart")
+
+    def test_waits_for_the_network(self):
+        self.reg.result(False)
+        self.assertIsNone(self.after(5000, online=False))
+        self.assertIsNone(self.after(4))
+        self.assertEqual(self.after(1), "rebuild")
+
+
+class ControlSocketTests(unittest.TestCase):
+    TARGET = "sip:me@example.org"
+
+    class Phone:
+        def __init__(self):
+            self.call = None
+            self.commands = queue.Queue()
+            self.did = []
+
+        def dial(self, uri):
+            self.did.append(("dial", uri))
+
+        def notify(self, text, uri):
+            self.did.append(("notify", text, uri))
+
+        def rebuild(self, reason):
+            self.did.append(("rebuild",))
+
+        def drain(self):
+            while not self.commands.empty():
+                self.commands.get()()
+            return self.did
+
+    def test_commands(self):
+        phone = self.Phone()
+        self.assertEqual(call.run_command(phone, "dial", self.TARGET), "ok")
+        self.assertEqual(call.run_command(phone, "notify iş  bitti", self.TARGET), "ok")
+        self.assertEqual(call.run_command(phone, "reconnect", self.TARGET), "ok")
+        self.assertEqual(phone.did, [])  # nothing runs on the socket's own thread
+        self.assertEqual(phone.drain(), [("dial", self.TARGET), ("notify", "iş  bitti", self.TARGET), ("rebuild",)])
+        for bad in ("", "notify", "nonsense"):
+            self.assertEqual(call.run_command(phone, bad, self.TARGET), "unknown command")
+
+    def test_dial_during_a_call_is_busy(self):
+        phone = self.Phone()
+        phone.call = object()
+        self.assertEqual(call.run_command(phone, "dial", self.TARGET), "busy")
+        self.assertTrue(phone.commands.empty())
+
+    def test_client_that_goes_away_does_not_stop_the_listener(self):
+        old = os.environ.get("CALL_TARGET")
+        os.environ["CALL_TARGET"] = self.TARGET
+        self.addCleanup(lambda: os.environ.pop("CALL_TARGET") if old is None
+                        else os.environ.__setitem__("CALL_TARGET", old))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "s")
+        phone = self.Phone()
+        call.listen_commands(phone, path)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        for _ in range(5):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(path)
+        self.assertEqual(callctl.send("dial", path), "ok")
+        self.assertEqual(phone.drain(), [("dial", self.TARGET)])
+
+        # Clients waiting behind a slow one: the next command waits its turn, it is not refused.
+        slow = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(4)]
+        for s in slow:
+            self.addCleanup(s.close)
+            s.settimeout(2)
+            s.connect(path)
+            time.sleep(0.05)  # the first one is accepted and keeps the listener busy
+        threading.Timer(0.3, lambda: [s.close() for s in slow]).start()
+        self.assertEqual(callctl.send("dial", path), "ok")
+

@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # the version on the Deck
+      # No packages to install: the tests use fakes instead of the models and the SIP library.
+      - name: Unit tests
+        run: python brain/tests/run_parallel.py
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python
+        run: pipx run ruff==0.17.8 check brain --select E9,F,B,PLE,W6
+      - name: Shell scripts
+        run: shellcheck -S warning deck/bin/* deck/*.sh deck/tailscale-sysext/*.sh laptop/*.sh sync/*.sh .githooks/pre-commit

@@ -6,12 +6,14 @@ import os
 import re
 import secrets
 import signal
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import callctl  # noqa: E402
 import config  # noqa: E402
 import db  # noqa: E402
 import router  # noqa: E402
@@ -23,6 +25,22 @@ MAX_BODY = 64 * 1024
 def short(s, n=200):
     s = str(s)
     return s if len(s) <= n else s[:n] + "..."
+
+
+def call_me():
+    """The user asked to be phoned (one-step iPhone Shortcut). Only ever dials CALL_TARGET: the request cannot
+    name another number. Answers at once, before the phone rings."""
+    try:
+        answer = callctl.send("dial")
+    except OSError as e:
+        log.warning("call: voice-call service unreachable: %s", e)
+        return 503, {"error": "call service unreachable", "reply": "Arama servisine ulaşamadım."}
+    log.info("call: asked for by the user (%s)", answer)
+    if answer == "ok":
+        return 200, {"ok": True, "reply": "Arıyorum."}
+    if answer == "busy":
+        return 409, {"error": "already in a call", "reply": "Zaten bir arama var."}
+    return 502, {"error": "call service refused", "reply": "Arama başlatılamadı."}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -108,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             log.info("talk: %s", short(text) or "(silence)")
             out = router.handle_talk(text.strip(), cid if isinstance(cid, str) else None)
             return self._send(200, out)
+        if path == "/call":
+            return self._send(*call_me())
         m = re.fullmatch(r"/jobs/(\d+)/approve", path)
         if m:
             jid = int(m.group(1))
@@ -124,9 +144,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # At boot the service can be up before Tailscale has its address. IP_FREEBIND (Linux; 15, the socket module
+        # only names it in newer Pythons) lets us listen on it already: requests arrive once the address exists.
+        self.socket.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        super().server_bind()
+
+
 def make_server(bind=None):
     host, port = bind or config.bind()
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = Server((host, port), Handler)
     srv.daemon_threads = True
     srv.token = config.get_token()
     return srv

@@ -31,6 +31,7 @@ Earbuds ──tap──► iPhone Shortcut ──Tailscale──► home server 
 - [x] Home server base (distrobox, Claude Code, systemd user services, game-mode protection)
 - [x] Brain service (routing, job queue, branch + PR)
 - [x] iPhone Shortcut (dictation → server → spoken answer, loop)
+- [x] "Call me" Shortcut (one request to `/call`; the server phones you and the talk happens in the call)
 - [ ] Spoken notifications
 - [x] Two-way phone calls (SIP + local whisper.cpp / EMA Lightning)
 - [ ] Security review
@@ -50,6 +51,15 @@ Files in [`deck/`](deck/):
 - `install-user.sh` installs the scripts and timer for the `deck` user (no sudo).
 - Claude Code runs inside an Ubuntu 24.04 distrobox; `loginctl enable-linger deck` keeps user services
   running in Game Mode and before login.
+
+## Server services
+
+The units in [`brain/systemd/`](brain/systemd/) go to `~/.config/systemd/user/` on the Deck. `voice-container.service`
+starts the distrobox once; `brain`, `brain-worker`, `whisper-server` and `voice-call` start after it. Settings come from
+`~/.config/voice-to-code/` (see [`.env.example`](.env.example)).
+
+Tests need no packages, models or accounts: `python3 brain/tests/run_parallel.py`. GitHub runs them, and the linters, on
+every pull request.
 
 ## Laptop ↔ Deck file sync
 
