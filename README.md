@@ -8,7 +8,8 @@ Talk to Claude in Turkish through Bluetooth earbuds while your phone stays in yo
 - **Call-back:** when a job finishes or needs a decision, the home server calls your phone (SIP) and asks all
   pending questions in one call. Everything else arrives as a notification.
 
-> Status: home server base set up on a Steam Deck; brain service next.
+> Status: running on a Steam Deck. The iPhone Shortcut, code jobs and two-way phone calls work; security review and
+> long-term real-world testing are still open.
 
 ## How it works
 
@@ -21,17 +22,17 @@ Earbuds ──tap──► iPhone Shortcut ──Tailscale──► home server 
    Push notification   ◄── everything else ────────────┘
 ```
 
-- Speech-to-text and text-to-speech run locally on the server (whisper, Piper), so calls cost nothing per minute.
+- Speech-to-text and text-to-speech run locally on the server (whisper.cpp, EMA Lightning), so calls cost nothing per minute.
 - The service listens only on the Tailscale network and requires a secret token.
 
 ## Roadmap
 
 - [ ] Network test (Tailscale on the home/campus network)
 - [x] Home server base (distrobox, Claude Code, systemd user services, game-mode protection)
-- [ ] Brain service (routing, job queue, branch + PR)
-- [ ] iPhone Shortcut (dictation → server → spoken answer, loop)
+- [x] Brain service (routing, job queue, branch + PR)
+- [x] iPhone Shortcut (dictation → server → spoken answer, loop)
 - [ ] Spoken notifications
-- [ ] Two-way phone calls (SIP + local whisper/Piper)
+- [x] Two-way phone calls (SIP + local whisper.cpp / EMA Lightning)
 - [ ] Security review
 - [ ] Real-world testing
 
@@ -69,7 +70,8 @@ outside the synced folder, so a branch switch on one machine never changes the o
 
 ## Security
 
-- No secrets in this repository. Keys, accounts and phone details live in `.env` (git-ignored).
+- No secrets in this repository. Keys, accounts and phone details live in `~/.config/voice-to-code/` on the server
+  (see [`.env.example`](.env.example)).
 - A pre-commit hook scans staged changes for secrets: `git config core.hooksPath .githooks`.
 - Voice requests cannot delete, publish, pay or handle passwords; those stay on the computer.
 
