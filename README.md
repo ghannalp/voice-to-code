@@ -51,6 +51,15 @@ Files in [`deck/`](deck/):
 - Claude Code runs inside an Ubuntu 24.04 distrobox; `loginctl enable-linger deck` keeps user services
   running in Game Mode and before login.
 
+## Server services
+
+The units in [`brain/systemd/`](brain/systemd/) go to `~/.config/systemd/user/` on the Deck. `voice-container.service`
+starts the distrobox once; `brain`, `brain-worker`, `whisper-server` and `voice-call` start after it. Settings come from
+`~/.config/voice-to-code/` (see [`.env.example`](.env.example)).
+
+Tests need no packages, models or accounts: `python3 brain/tests/run_parallel.py`. GitHub runs them, and the linters, on
+every pull request.
+
 ## Laptop ↔ Deck file sync
 
 Files in [`sync/`](sync/) keep the laptop's `~/Desktop/claude` (all projects) and the Deck's
