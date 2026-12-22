@@ -20,6 +20,7 @@ Bad/missing token → 401. Body limit 64 KiB. JSON in/out, UTF-8.
 |---|---|---|---|
 | GET | `/health` | – | `{"ok": true}` |
 | POST | `/talk` | `{"text": str, "conversation_id": str?}` | `{"reply": str, "conversation_id": str, "kind": str, "job_id": int?}` |
+| POST | `/call` | – | `{"ok": true, "reply": str}`: the server phones the user (`CALL_TARGET` only, the request cannot name a number); 409 during a call, 503 if `voice-call` is down |
 | GET | `/jobs` | – | `{"jobs": [job...]}` (latest 20) |
 | GET | `/jobs/<id>` | – | job |
 | POST | `/jobs/<id>/approve` | – | marks a `ready` job `approved` (push + PR is done by the worker) |
@@ -114,7 +115,7 @@ Runs in the `ubuntu` distrobox with the TTS venv's Python (EMA Lightning + pjsua
   it is a clear yes or no (`talkflow.confirm`); the Deck's own question never is, so echo cannot approve anything.
   The call ends on the brain's `end` reply, or after 90 s without speech.
 - `call.py serve` (`voice-call.service`): stays registered, answers calls from `CALL_ALLOW` only, dials on
-  `call.py dial` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600). `call.py once`: one outgoing call.
+  `call.py dial` or `POST /call` (Unix socket `$XDG_RUNTIME_DIR/voice-call.sock`, 0600; client: `callctl.py`). `call.py once`: one outgoing call.
 - Tests: `tests/test_call.py` (VAD, helpers, conversation flow with fake STT/brain/TTS).
 
 ## Laptop tasks

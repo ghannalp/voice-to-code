@@ -792,7 +792,12 @@ def build_sip(models, on_idle=None):
             log.info("dialing %s", uri)
             self.call = Call(self, self.acc)
             op = pj.CallOpParam(True)
-            self.call.makeCall(uri, op)
+            try:
+                self.call.makeCall(uri, op)
+            except pj.Error as e:  # e.g. no network right now: stay up and free for the next call
+                log.error("could not dial: %s", e.reason)
+                if self.call is not None:  # unless pjsua already reported the end of this call
+                    self.call_ended(self.call)
 
         def hang_up_now(self):
             if self.call is not None:
@@ -900,9 +905,28 @@ def socket_path():
     return env("CALL_SOCKET", os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-call.sock"))
 
 
+def run_command(phone, line, target):
+    """One control-socket line → the answer. The work itself is queued for the pjsua thread."""
+    parts = line.split()
+    if parts and parts[0] == "dial":
+        if phone.call is not None:
+            return "busy"
+        uri = parts[1] if len(parts) > 1 else target
+        phone.commands.put(lambda: phone.dial(uri))
+        return "ok"
+    if parts and parts[0] == "notify" and len(parts) > 1:
+        text = line.split(None, 1)[1][:500]
+        phone.commands.put(lambda: phone.notify(text, target))
+        return "ok"
+    if parts and parts[0] == "reconnect":
+        phone.commands.put(lambda: phone.rebuild("asked on the control socket"))
+        return "ok"
+    return "unknown command"
+
+
 def listen_commands(phone, path):
-    """Unix socket: "dial [uri]" starts a call; "notify <text>" says text in the call going on or calls
-    CALL_TARGET and opens with it (a background job finished). Only this user can reach it (0600)."""
+    """Unix socket: "dial [uri]" starts a call ("busy" if there is one); "notify <text>" says text in the call going
+    on or calls CALL_TARGET and opens with it (a background job finished). Only this user can reach it (0600)."""
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -915,21 +939,12 @@ def listen_commands(phone, path):
         while True:
             conn, _ = srv.accept()
             with conn:
-                line = conn.recv(1024).decode("utf-8", "replace").strip()
-                parts = line.split()
-                if parts and parts[0] == "dial":
-                    uri = parts[1] if len(parts) > 1 else target
-                    phone.commands.put(lambda uri=uri: phone.dial(uri))
-                    conn.sendall(b"ok\n")
-                elif parts and parts[0] == "notify" and len(parts) > 1:
-                    text = line.split(None, 1)[1][:500]
-                    phone.commands.put(lambda text=text: phone.notify(text, target))
-                    conn.sendall(b"ok\n")
-                elif parts and parts[0] == "reconnect":
-                    phone.commands.put(lambda: phone.rebuild("asked on the control socket"))
-                    conn.sendall(b"ok\n")
-                else:
-                    conn.sendall(b"unknown command\n")
+                try:  # a client that hangs or goes away must not stop this thread
+                    conn.settimeout(5)
+                    line = conn.recv(1024).decode("utf-8", "replace").strip()
+                    conn.sendall((run_command(phone, line, target) + "\n").encode())
+                except OSError as e:
+                    log.warning("control socket: %s", e)
 
     threading.Thread(target=serve, daemon=True, name="control").start()
 

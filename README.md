@@ -31,6 +31,7 @@ Earbuds ──tap──► iPhone Shortcut ──Tailscale──► home server 
 - [x] Home server base (distrobox, Claude Code, systemd user services, game-mode protection)
 - [x] Brain service (routing, job queue, branch + PR)
 - [x] iPhone Shortcut (dictation → server → spoken answer, loop)
+- [x] "Call me" Shortcut (one request to `/call`; the server phones you and the talk happens in the call)
 - [ ] Spoken notifications
 - [x] Two-way phone calls (SIP + local whisper.cpp / EMA Lightning)
 - [ ] Security review

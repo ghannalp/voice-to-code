@@ -3,7 +3,9 @@ import array
 import math
 import os
 import queue
+import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +13,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import call  # noqa: E402
+import callctl  # noqa: E402
 import voice  # noqa: E402
 
 N = voice.FRAME_SAMPLES
@@ -574,3 +577,61 @@ class NetWatchTests(unittest.TestCase):
     def test_route_ip_returns_text_or_none(self):
         ip = call.route_ip()
         self.assertTrue(ip is None or ip.count(".") == 3)
+
+
+class ControlSocketTests(unittest.TestCase):
+    TARGET = "sip:me@example.org"
+
+    class Phone:
+        def __init__(self):
+            self.call = None
+            self.commands = queue.Queue()
+            self.did = []
+
+        def dial(self, uri):
+            self.did.append(("dial", uri))
+
+        def notify(self, text, uri):
+            self.did.append(("notify", text, uri))
+
+        def rebuild(self, reason):
+            self.did.append(("rebuild",))
+
+        def drain(self):
+            while not self.commands.empty():
+                self.commands.get()()
+            return self.did
+
+    def test_commands(self):
+        phone = self.Phone()
+        self.assertEqual(call.run_command(phone, "dial", self.TARGET), "ok")
+        self.assertEqual(call.run_command(phone, "notify iş  bitti", self.TARGET), "ok")
+        self.assertEqual(call.run_command(phone, "reconnect", self.TARGET), "ok")
+        self.assertEqual(phone.did, [])  # nothing runs on the socket's own thread
+        self.assertEqual(phone.drain(), [("dial", self.TARGET), ("notify", "iş  bitti", self.TARGET), ("rebuild",)])
+        for bad in ("", "notify", "nonsense"):
+            self.assertEqual(call.run_command(phone, bad, self.TARGET), "unknown command")
+
+    def test_dial_during_a_call_is_busy(self):
+        phone = self.Phone()
+        phone.call = object()
+        self.assertEqual(call.run_command(phone, "dial", self.TARGET), "busy")
+        self.assertTrue(phone.commands.empty())
+
+    def test_client_that_goes_away_does_not_stop_the_listener(self):
+        old = os.environ.get("CALL_TARGET")
+        os.environ["CALL_TARGET"] = self.TARGET
+        self.addCleanup(lambda: os.environ.pop("CALL_TARGET") if old is None
+                        else os.environ.__setitem__("CALL_TARGET", old))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "s")
+        phone = self.Phone()
+        call.listen_commands(phone, path)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        for _ in range(5):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(path)
+        self.assertEqual(callctl.send("dial", path), "ok")
+        self.assertEqual(phone.drain(), [("dial", self.TARGET)])
+

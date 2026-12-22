@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -14,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import callctl  # noqa: E402
 import claude_cli  # noqa: E402
 import config  # noqa: E402
 import db  # noqa: E402
@@ -76,11 +76,7 @@ def job_message(job):
 
 def call_user(text, path=None):
     """Ask the voice-call service to phone the user and say `text` (or say it in the call already going on)."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(5)
-        s.connect(path or config.call_socket())
-        s.sendall(("notify " + " ".join(text.split())[:400] + "\n").encode("utf-8"))
-        return s.recv(100).decode("utf-8", "replace").strip()
+    return callctl.send("notify " + " ".join(text.split())[:400], path)
 
 
 def notify(job, now=None):
