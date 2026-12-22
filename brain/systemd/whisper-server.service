@@ -1,5 +1,7 @@
 [Unit]
 Description=Voice To Code speech-to-text (whisper.cpp server, Deck GPU)
+Wants=voice-container.service
+After=voice-container.service
 
 [Service]
 Nice=5

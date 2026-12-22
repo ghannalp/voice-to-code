@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,9 +125,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # At boot the service can be up before Tailscale has its address. IP_FREEBIND (Linux; 15, the socket module
+        # only names it in newer Pythons) lets us listen on it already: requests arrive once the address exists.
+        self.socket.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        super().server_bind()
+
+
 def make_server(bind=None):
     host, port = bind or config.bind()
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = Server((host, port), Handler)
     srv.daemon_threads = True
     srv.token = config.get_token()
     return srv

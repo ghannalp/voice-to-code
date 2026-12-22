@@ -1,6 +1,7 @@
 [Unit]
 Description=Voice To Code brain (job worker)
-After=network-online.target
+Wants=voice-container.service
+After=voice-container.service
 
 [Service]
 Nice=10

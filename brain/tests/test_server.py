@@ -36,6 +36,10 @@ class ServerTests(helpers.BrainCase):
         c.close()
         return r.status, data
 
+    def test_listens_on_an_address_that_is_not_there_yet(self):
+        srv = server.make_server(("192.0.2.1", 0))  # TEST-NET-1: like Tailscale's address right after boot
+        srv.server_close()
+
     def test_health_open(self):
         self.assertEqual(self.req("GET", "/health", token=None), (200, {"ok": True}))
 

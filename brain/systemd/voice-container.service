@@ -1,0 +1,15 @@
+[Unit]
+Description=Voice To Code container (started once, before the services that run in it)
+# Four services entering a stopped container at the same moment make distrobox fail, and the container then belongs
+# to whichever service won, so restarting that one would stop the others too. This unit starts it and keeps it.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/distrobox enter ubuntu -- true
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
