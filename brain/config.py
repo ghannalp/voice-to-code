@@ -78,7 +78,7 @@ def job_timeout():
 
 
 def poll_interval():
-    return float(os.environ.get("BRAIN_POLL", "1"))
+    return float(os.environ.get("BRAIN_POLL", "0.4"))
 
 
 CONVERSATION_TTL = 600  # seconds

@@ -129,9 +129,10 @@ def run_system_job(conn, job):
     db.update_job(conn, jid, log_path=str(log_path))
     args = ["-p", job["task"].rstrip() + "\n\n" + config.prompt("system_task.md"),
             "--output-format", "json", "--model", "sonnet", "--permission-mode", "bypassPermissions",
+            "--strict-mcp-config", "--disable-slash-commands",  # not needed here, and the user waits on the phone
             "--json-schema", SYSTEM_SCHEMA]
     data = claude_cli.run(args, config.system_dir(), config.job_timeout(), prefix=config.run_heavy(),
-                          log_path=log_path)
+                          log_path=log_path, early=True)
     s = claude_cli.structured(data) or {}
     summary = (s.get("summary_tr") or "").strip() or "İş bitti."
     db.update_job(conn, jid, status="done", summary=summary)

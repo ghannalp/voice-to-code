@@ -115,7 +115,7 @@ def _wait_system_job(conn, jid, conversation_id):
             return {**out, "reply": SYSTEM_FAILED_REPLY, "kind": "system_failed"}
         if time.monotonic() >= deadline:
             return {**out, "reply": SYSTEM_START_REPLY, "kind": "system_start"}
-        time.sleep(0.5)
+        time.sleep(0.2)
 
 
 def handle_talk(text, conversation_id=None):
@@ -226,6 +226,7 @@ def _handle(text, conversation_id):
                 else:
                     target = config.LAPTOP_PROJECT if kind == "laptop_task" else config.SYSTEM_PROJECT
                     db.set_pending(conn, cid, task, target=target)
+                    out["confirm"] = True  # the call listens for a yes/no even while the question is spoken
                     out["reply"] = reply.rstrip() + " " + CONFIRM_QUESTION
         except claude_cli.ClaudeTimeout as e:
             log.error("router timeout: %s", e)
