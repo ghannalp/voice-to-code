@@ -212,6 +212,7 @@ class Conversation(threading.Thread):
         self.idle_timeout = idle_timeout
         self.filler_after = float(env("CALL_FILLER_MS", "800")) / 1000 if filler_after is None else filler_after
         self.fillers_said = 0
+        self.heard_levels = []  # line levels since the last turn, logged at hang-up
         self.detector = detector or voice.EndpointDetector()
         self.barge = barge
         self.barged = False  # the current utterance cut the Deck off
@@ -292,6 +293,7 @@ class Conversation(threading.Thread):
                     self._say_and_hang_up(IDLE_BYE)
                     return
                 continue
+            self.heard_levels.append(voice.rms(frame))
             ev = self.detector.push(frame)
             if ev == "start":
                 last_activity = time.monotonic()
@@ -310,6 +312,11 @@ class Conversation(threading.Thread):
     def _last_words(self):
         """The user said "evet / onaylıyorum" and hung up before the pause that ends an utterance: still pass on
         a yes or no, so the job they confirmed runs. Anything else said at hang-up is dropped."""
+        lv = sorted(self.heard_levels[-1500:])  # the user's line since the last turn, Deck quiet
+        if lv:
+            log.info("line at hang-up: %s", {"frames": len(lv), "p50": int(lv[len(lv) // 2]),
+                                             "p90": int(lv[int(len(lv) * 0.9)]), "max": int(lv[-1]),
+                                             "in_speech": self.detector.in_speech})
         d = self.detector
         if not d.in_speech or d.speech_frames < d.min_speech:
             return
@@ -361,6 +368,7 @@ class Conversation(threading.Thread):
     def _turn(self, pcm, barged=False):
         """One user utterance. Returns True when the call should end."""
         t_end = time.monotonic()
+        self.heard_levels = []
         t = {"speech_s": round(len(pcm or b"") / 2 / voice.RATE, 2)}
         if barged:
             t["barged"] = True
