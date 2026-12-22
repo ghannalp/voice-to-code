@@ -964,7 +964,7 @@ def listen_commands(phone, path):
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(path)
     os.chmod(path, 0o600)
-    srv.listen(2)
+    srv.listen(16)  # a full queue refuses a client that has a timeout at once instead of letting it wait
     target = env("CALL_TARGET")
 
     def serve():

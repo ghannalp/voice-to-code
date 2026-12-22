@@ -681,3 +681,13 @@ class ControlSocketTests(unittest.TestCase):
         self.assertEqual(callctl.send("dial", path), "ok")
         self.assertEqual(phone.drain(), [("dial", self.TARGET)])
 
+        # Clients waiting behind a slow one: the next command waits its turn, it is not refused.
+        slow = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(4)]
+        for s in slow:
+            self.addCleanup(s.close)
+            s.settimeout(2)
+            s.connect(path)
+            time.sleep(0.05)  # the first one is accepted and keeps the listener busy
+        threading.Timer(0.3, lambda: [s.close() for s in slow]).start()
+        self.assertEqual(callctl.send("dial", path), "ok")
+
