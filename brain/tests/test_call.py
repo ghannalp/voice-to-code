@@ -579,6 +579,52 @@ class NetWatchTests(unittest.TestCase):
         self.assertTrue(ip is None or ip.count(".") == 3)
 
 
+class RegWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.t = 0.0
+        self.reg = call.RegWatch(again=5, failed=20, silent=660, clock=lambda: self.t)
+
+    def after(self, secs, online=True):
+        self.t += secs
+        return self.reg.check(online)
+
+    def test_renewed_registration_is_quiet(self):
+        for _ in range(10):
+            self.assertIsNone(self.after(295))
+            self.reg.result(True)
+
+    def test_one_failure_is_enough(self):
+        self.reg.result(False)
+        self.assertIsNone(self.after(4))
+        self.assertEqual(self.after(1), "rebuild")
+        self.assertIsNone(self.after(1))  # only once
+        self.assertEqual(self.after(14), "restart")
+
+    def test_failing_again_does_not_push_the_restart_back(self):
+        self.reg.result(False)
+        self.assertEqual(self.after(15), "rebuild")
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "restart")
+
+    def test_recovery_ends_the_failure(self):
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "rebuild")
+        self.reg.result(True)
+        self.assertIsNone(self.after(30))
+        self.reg.result(False)
+        self.assertEqual(self.after(5), "rebuild")  # a later failure gets its own new try
+
+    def test_no_answer_at_all(self):
+        self.assertIsNone(self.after(659))
+        self.assertEqual(self.after(1), "restart")
+
+    def test_waits_for_the_network(self):
+        self.reg.result(False)
+        self.assertIsNone(self.after(5000, online=False))
+        self.assertIsNone(self.after(4))
+        self.assertEqual(self.after(1), "rebuild")
+
+
 class ControlSocketTests(unittest.TestCase):
     TARGET = "sip:me@example.org"
 

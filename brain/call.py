@@ -583,6 +583,40 @@ class NetWatch:
         return None
 
 
+class RegWatch:
+    """Tells when the SIP registration is lost for good. pjsua does not always try again after a failure (seen on
+    2026-12-22: woke from sleep, one 503 "Unsupported transport", then hours without a phone line)."""
+
+    def __init__(self, again=5.0, failed=20.0, silent=660.0, clock=time.monotonic):
+        self.again, self.failed, self.clock = again, failed, clock
+        self.silent = silent  # without any answer; normally it is renewed every ~5 minutes
+        self.good = clock()
+        self.bad = None  # when the present failure began
+        self.tried = False  # one new try per failure
+
+    def result(self, ok):
+        if ok:
+            self.good, self.bad, self.tried = self.clock(), None, False
+        elif self.bad is None:
+            self.bad = self.clock()
+
+    def check(self, online):
+        """None, "rebuild" (try once more in this process) or "restart" (start afresh).
+        Without a network neither would help: the waiting starts when it is back."""
+        now = self.clock()
+        if not online:
+            self.good = now
+            if self.bad is not None:
+                self.bad = now
+            return None
+        if now - self.good >= self.silent or (self.bad is not None and now - self.bad >= self.failed):
+            return "restart"
+        if self.bad is not None and not self.tried and now - self.bad >= self.again:
+            self.tried = True
+            return "rebuild"
+        return None
+
+
 class Notices:
     """Job reports for the user. Phone once; if that call is not answered (missed or declined), never call
     again for them: keep every report until the user calls in, then open that call with why we called."""
@@ -684,17 +718,7 @@ def build_sip(models, on_idle=None):
 
         def onRegState(self, prm):
             log.info("registration: %s %s", prm.code, prm.reason)
-            phone = self.phone
-            if prm.code // 100 == 2:
-                phone.reg_failures = 0
-                return
-            phone.reg_failures += 1
-            # After a network change the TCP transport can die for good (503 "Unsupported transport"):
-            # quit while idle so systemd starts a fresh process with a new transport.
-            if phone.reg_failures >= 2 and phone.call is None:
-                log.error("registration keeps failing, exiting for a restart")
-                logging.shutdown()
-                os._exit(1)
+            self.phone.reg.result(prm.code // 100 == 2)
 
         def onIncomingCall(self, prm):
             call = Call(self.phone, self, prm.callId)
@@ -720,7 +744,7 @@ def build_sip(models, on_idle=None):
             self.playback = Playback()
             self.commands = queue.Queue()  # run on the pjsua main thread
             self.calls_done = 0
-            self.reg_failures = 0
+            self.reg = RegWatch()
             self.net = NetWatch()
             self.notices = Notices()  # job reports: one call, then wait for the user to call back
             self.ended_calls = []  # finished/rejected Call objects, freed on the pjsua thread later
@@ -862,6 +886,14 @@ def build_sip(models, on_idle=None):
                 reason = self.net.check()
                 if reason:
                     self.rebuild(reason)
+                todo = self.reg.check(online=self.net.ip is not None) if self.call is None else None
+                if todo == "rebuild":
+                    self.rebuild("registration failed")
+                elif todo == "restart":
+                    # The transport can be dead for good: quit so systemd starts a fresh process with a new one.
+                    log.error("no SIP registration, exiting for a restart")
+                    logging.shutdown()
+                    os._exit(1)
                 try:
                     while True:
                         self.commands.get_nowait()()
